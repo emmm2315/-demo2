@@ -1,0 +1,25 @@
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+ b=p.chromium.launch(channel="msedge",headless=True)
+ t=b.new_page()
+ t.set_default_timeout(3000)
+ t.on('pageerror',lambda e:print(e))
+ t.goto('http://127.0.0.1:18765')
+ for w in (390,1366):
+  t.set_viewport_size({'width':w,'height':850})
+  assert t.evaluate('document.body.scrollWidth<=innerWidth')
+ t.click('#demo')
+ t.click('#build')
+ t.uncheck('#speak')
+ t.click('#start')
+ for s in ['我们采用RAG检索增强生成','使用RAG检索','效果提升30%','对照实验验证']:
+  t.fill('#answer',s)
+  t.click('#submit')
+  print(t.locator('#room h2').text_content())
+ with t.expect_download() as dl:t.click('#export')
+ print(dl.value.suggested_filename)
+ t.click('#again')
+ t.click('#back')
+ t.set_input_files('#file','ai.md')
+ t.wait_for_function('document.getElementById("source").value.includes("项目二")')
+ b.close()

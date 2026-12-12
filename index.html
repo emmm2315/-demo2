@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>答练 · AI 赛事答辩训练</title>
+<link rel="stylesheet" href="style.css">
+<header><div class="row"><strong><i>◩</i> 答练</strong><span>AI 赛事答辩训练</span><small id="mode">● 本地规则模式</small></div></header>
+<main><nav></nav><div id="notice" role="status"></div>
+<section id="setup">
+<div class="title"><h1>准备答辩材料</h1><p>选择赛事并导入项目内容，生成针对你项目的模拟评委问题。</p></div>
+<div class="grid"><article>
+<label>参赛类别<select id="contest"></select></label>
+<div class="row"><b>项目材料</b><button class="link" id="demo">填入示例项目 ↗</button></div>
+<label id="drop"><input type="file" id="file" accept=".pdf,.docx,.pptx,.txt,.md" hidden>
+<svg width="34" height="34" viewBox="0 0 32 32" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20v5q0 2 2 2h18q2 0 2-2v-5M16 20V4m-7 7 7-7 7 7"/></svg>
+<b id="filename">点击上传，或拖放文件到这里</b><small>PDF、DOCX、PPTX、TXT、MD · 最大 15 MB</small></label>
+<textarea id="source" aria-label="项目文本" placeholder="也可以直接粘贴项目简介或答辩稿，建议包含目标用户、技术方案和验证结果…"></textarea>
+<div class="row"><small id="count">0 字</small><button id="build">生成专属问答库　→</button></div></article>
+<aside><div class="hero"><small>MOCK DEFENSE　/　01</small><h2>让每次追问<br>都有准备。</h2>
+<svg viewBox="0 0 340 138" width="100%" aria-hidden="true"><g id="wave" stroke="#67dab0" stroke-linecap="round" stroke-width="3"></g><g transform="translate(233 67) rotate(20)"><circle r="64" fill="#27594e"/><circle r="51" fill="#387362"/><rect x="-16" y="-37" width="32" height="51" rx="16" fill="#ccf995"/><path d="M-25 -10v8a25 25 0 0 0 50 0v-8M0 24v12m-14 0h28" stroke="#ccf995" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M-16 -20h10m-10 9h10m-10 9h10" stroke="#27594e" stroke-width="3"/></g></svg></div>
+<article><b>本场评审重点</b><div id="focus"></div><small>根据赛事特点预设，供模拟训练参考。</small></article></aside></div></section>
+<section hidden id="bank"></section><section hidden id="room"></section><section hidden id="report"></section>
+</main><script src="app.js"></script></html>
