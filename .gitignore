@@ -1,2 +1,7 @@
 .deps/
+.media/
+.env
+.research/
+*.sqlite*
+*.jsonl
 __pycache__/
