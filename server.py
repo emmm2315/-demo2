@@ -3,7 +3,11 @@ import json
 import os
 import posixpath
 import re
+import shutil
+import subprocess
 import sys
+import threading
+import urllib.parse
 import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +17,10 @@ from xml.etree import ElementTree as ET
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / ".deps"))
 from pypdf import PdfReader
+
+from research.provider import Model, ResearchError, object_schema, parse_model
 from research.service import Service
+from research.sources import public_address
 
 research = Service(
     "defense",
@@ -104,9 +111,98 @@ prompts = {
 }
 
 
+schemas = {
+    "bank": object_schema(
+        items=[object_schema(id="integer", quote="string", q="string", follow="string", hint="string")]
+    ),
+    "ask": object_schema(q="string", anchor="string"),
+    "review": object_schema(content="integer", logic="integer", script="string", advice="string"),
+}
+
+
+def training_options():
+    """Only inspect local availability. Never send project text or try a paid completion."""
+    cli = shutil.which("codex.exe" if os.name == "nt" else "codex")
+    signed_in = False
+    if cli:
+        try:
+            signed_in = (
+                subprocess.run(
+                    [cli, "login", "status"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                ).returncode
+                == 0
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return {
+        "codex": "ready" if signed_in else ("login" if cli else "missing"),
+        "configured": {"host": urllib.parse.urlsplit(url).hostname, "model": model} if key else None,
+    }
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Do not pass a key to another site via a redirect."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def custom_connection(options):
+    target = options.get("url", "").strip()
+    remote = urllib.parse.urlsplit(target)
+    if (
+        not remote.hostname
+        or remote.username is not None
+        or remote.query
+        or remote.fragment
+        or "\\" in target
+    ):
+        raise ValueError("invalid url")
+    if remote.hostname in ("localhost", "127.0.0.1", "::1"):
+        if remote.scheme not in ("http", "https"):
+            raise ValueError("invalid scheme")
+    elif remote.scheme == "https":
+        public_address(target)
+    else:
+        raise ValueError("HTTPS required")
+    selected = options.get("model", "").strip()
+    secret = options.get("key", "").strip()
+    if not 0 < len(selected) <= 100 or not 0 < len(secret) <= 2048 or "\n" in secret or "\r" in secret:
+        raise ValueError("invalid model or key")
+    return target, selected, secret
+
+
 def infer(task, payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get("material"), str):
+        raise TypeError("missing material")
+    if sum(c.isalnum() for c in payload["material"]) < 10:
+        raise ValueError("missing material")
+    options = payload.pop("connection", {})
+    kind = options.get("kind")
+    if kind == "codex":
+        client = Model(lambda *args, **kwargs: None, threading.Event())
+        client.provider = "codex"
+        return client.ask(
+            "你是高校竞赛评委。仅依据项目材料和作答，不要联网。" + prompts[task],
+            payload,
+            schemas[task],
+            web=False,
+        )
+    if kind == "configured" and key:
+        # The environment key is tied to the environment endpoint, never a client-supplied URL.
+        endpoint, selected, secret = url, model, key
+    elif kind == "manual":
+        endpoint, selected, secret = custom_connection(options)
+    else:
+        raise ValueError("no training provider")
     body = {
-        "model": model,
+        "model": selected,
         "messages": [
             {
                 "role": "system",
@@ -117,19 +213,20 @@ def infer(task, payload):
         ],
     }
     req = urllib.request.Request(
-        url,
+        endpoint,
         json.dumps(body).encode(),
-        {"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        {"Content-Type": "application/json", "Authorization": "Bearer " + secret},
     )
-    with urllib.request.urlopen(req, timeout=30) as res:
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as res:
         raw = json.load(res)["choices"][0]["message"]["content"]
-    return json.loads(raw[raw.index("{") : raw.rindex("}") + 1])
+    return parse_model(raw)
 
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, obj, status=200):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(json.dumps(obj).encode())
 
@@ -137,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
         if research.handle(self):
             return
         if self.path == "/config":
-            return self.reply(bool(key))
+            return self.reply(training_options())
         if self.path not in (
             "/",
             "/app.js",
@@ -184,8 +281,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(extract(data, self.headers["X-Ext"]))
             if self.path == "/sources":
                 return self.reply(extract_blocks(data, self.headers["X-Ext"]))
-            if key and self.path in ("/bank", "/ask", "/review"):
+            if self.path in ("/bank", "/ask", "/review"):
                 return self.reply(infer(self.path[1:], json.loads(data)))
+        except ResearchError as exc:
+            return self.reply({"error": str(exc)}, 502)
         except Exception as e:  # noqa: BLE001 - untrusted document parsers have multiple error types
             print(type(e).__name__)
         self.reply(None, 400)

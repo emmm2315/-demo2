@@ -1,7 +1,31 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { observe, parseCues, ingestClips, fictionalCues, rankSources } from './watch.mjs'
+import { observe, parseCues, ingestClips, rankSources } from './watch.mjs'
 import { excerpts, textBlocks } from './evidence.mjs'
+const fictionalCues = `1
+00:00:04,000 --> 00:00:09,000
+选手：我们用向量检索定位课件里的相关段落。
+
+2
+00:00:10,000 --> 00:00:13,500
+评委：检索到相似内容但引用的章节错误时，你们如何判断？
+
+3
+00:00:14,200 --> 00:00:19,000
+选手：我们会设置阈值，在置信度较低时拒绝回答。
+
+4
+00:00:20,000 --> 00:00:25,500
+评委：阈值是如何确定的？如果换一门课还有效吗？
+
+5
+00:00:26,000 --> 00:00:32,000
+选手：我们还没有跨课程验证。
+
+6
+00:00:36,000 --> 00:00:41,000
+评委：所说的检索时间缩短，是怎样选择对照样本的？`
+
 test('Watch stores a baseline, filters unchanged inputs and replays without changing state', () => {
   const s = {}
   const policy = (n, previous) => ({ state: n, hits: n > previous ? [n] : [] })

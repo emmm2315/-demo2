@@ -8,16 +8,6 @@ function decimal(text, label) {
   return BigInt(integer) * scale + BigInt(fraction.padEnd(6, '0'))
 }
 
-export const trialSample = `样本,原耗时,新耗时
-A01,100,82
-A02,100,85
-A03,100,79
-A04,100,81
-A05,100,76
-A06,100,80
-A07,100,70
-A08,300,97`
-
 export function parsePairs(csv) {
   const rows = [],
     ids = new Set()

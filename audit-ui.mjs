@@ -1,4 +1,4 @@
-import { audit, trialSample, formatRate, auditQuestion, challenge } from './audit.mjs'
+import { audit, formatRate, auditQuestion, challenge } from './audit.mjs'
 import { excerpts } from './evidence.mjs'
 const $ = (id) => document.getElementById(id)
 const escape = (s) =>
@@ -7,9 +7,6 @@ let active = null
 
 export function trialChallenge(answer, log = []) {
   return active && challenge(active.result, answer, new Set(log.map((l) => l.question.key)))
-}
-export function unlinkReference() {
-  if (active) active.ref = freeTarget(active.result)
 }
 function freeTarget(result) {
   return {
@@ -20,15 +17,14 @@ function freeTarget(result) {
   }
 }
 
-export function assignAudit(ref = null) {
-  active = ref ? { ref, result: audit(trialSample, 35), csv: trialSample } : null
+export function assignAudit() {
+  active = null
   badge()
 }
 function badge() {
   $('audit-name').textContent = active
     ? '已核验 ' + active.result.influences.length + ' 对记录 · ' + formatRate(active.result.actual)
-    : '用原始数据核验项目结论'
-  $('audit-action').textContent = active ? '查看复算' : '添加数据'
+    : '核验实验数据'
   $('audit-entry').classList.toggle('attached', !!active)
   $('audit-name').title = active ? '已添加一组实验数据，可修改或移除。' : ''
 }
@@ -103,9 +99,9 @@ export function openAudit(blocks, readOnly = false) {
         readOnly
           ? ''
           : `<button type="button" id="csv-load" class="link">导入 CSV</button>
-        <input type="file" hidden id="csv-file" accept=".csv,.tsv,.txt"><button type="button" class="link" id="sample-pairs">填入示例</button>`
+        <input type="file" hidden id="csv-file" accept=".csv,.tsv,.txt">`
       }</div>
-      <textarea aria-label="配对数据" id="pairs" maxlength="500000" spellcheck="false" ${readOnly ? 'readonly' : ''} placeholder="样本,原值,新值&#10;A01,100,82&#10;A02,100,76"></textarea>
+      <textarea aria-label="配对数据" id="pairs" maxlength="500000" spellcheck="false" ${readOnly ? 'readonly' : ''} placeholder="样本编号，原值，新值"></textarea>
       <small>每行一个样本，原值需大于零。可从表格粘贴三列，或导入 UTF-8 CSV。最多 5000 对。</small>
     </div>
     <div id="out" aria-live="polite"></div></div>
@@ -118,7 +114,7 @@ export function openAudit(blocks, readOnly = false) {
   $('anchor').value = String(selected)
   const limitFrom = (ref) => ref?.quote.match(/(\d+(?:\.\d+)?)\s*[%％]/)?.[1]
   const directionFrom = (ref) => (/降低|下降|降幅|缩短|减少|节省/.test(ref?.quote || '') ? 'down' : 'up')
-  $('target').value = active?.result.target || limitFrom(ref) || '35'
+  $('target').value = active?.result.target || limitFrom(ref) || ''
   $('direction').value = active?.result.direction || (ref ? directionFrom(ref) : 'down')
   $('pairs').value = active?.csv || ''
   let result
@@ -172,13 +168,6 @@ export function openAudit(blocks, readOnly = false) {
         $('ref-preview').textContent = '导入失败。请选择小于 500 KB 的 UTF-8 文本。'
       }
       e.target.value = ''
-    }
-    $('sample-pairs').onclick = () => {
-      $('pairs').value = trialSample
-      $('anchor').value = '-1'
-      $('direction').value = 'down'
-      $('target').value = '35'
-      recalculate()
     }
     $('attach').onclick = () => {
       recalculate()

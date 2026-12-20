@@ -1,4 +1,4 @@
-import { parseCues, ingestClips, fictionalCues, stamp, rankSources, observe } from './watch.mjs'
+import { parseCues, ingestClips, stamp, rankSources, observe } from './watch.mjs'
 
 const $ = (id) => document.getElementById(id)
 const escape = (s) =>
@@ -7,7 +7,8 @@ const cacheKey = 'defense-observations-v1'
 function restore() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(cacheKey))
-    if (saved && Array.isArray(saved.clips) && Array.isArray(saved.practiced) && saved.probes) return saved
+    if (saved && Array.isArray(saved.clips) && Array.isArray(saved.practiced) && saved.probes)
+      return { ...saved, clips: saved.clips.filter((c) => !c.demo) }
   } catch {}
   return { clips: [], probes: {}, practiced: [], focus: '' }
 }
@@ -181,7 +182,7 @@ export function openWatch(parts, choose) {
   box.innerHTML = `<div class="row dialog-head"><h2>本地字幕</h2><button class="icon-close" aria-label="关闭">×</button></div>
     <div class="watch-content">
     <div class="watch-tools"><input id="interest" value="${escape(state.focus)}" placeholder="关注词，例如 检索、工程、用户" aria-label="关注词">
-     <button class="alt" id="load-cues">导入字幕</button><button id="watch-demo">试播模拟字幕</button></div>
+     <button class="alt" id="load-cues">导入字幕</button></div>
     <div class="row folder"><button id="folder" class="link">${directory ? '更换字幕目录' : '关注字幕目录'}</button>
     <button id="scan" class="link" ${directory ? '' : 'hidden'}>检查变化</button>
     <button id="detach" class="link" ${directory ? '' : 'hidden'}>停止关注</button>
@@ -296,10 +297,10 @@ export function openWatch(parts, choose) {
       if (err.name !== 'AbortError') $('watch-status').textContent = '无法读取目录，也可以单独导入字幕。'
     }
   }
-  function importClips(text, source, demo = false) {
+  function importClips(text, source) {
     try {
       if (!source.trim()) throw Error('请填写来源名称。')
-      const clips = parseCues(text, source.trim(), demo)
+      const clips = parseCues(text, source.trim())
       if (!clips.length) throw Error('时间轴可以读取，未找到提问。请核对字幕是否包含问答环节。')
       const result = ingestClips(state.probes, clips)
       state.clips = [...result.hits, ...state.clips]
@@ -308,13 +309,12 @@ export function openWatch(parts, choose) {
       filter = 'all'
       const count = result.hits.length
       update(
-        `${demo ? '模拟回放' : '本次导入'}　发现 ${clips.length} 句，新增 ${count} 句，去重 ${clips.length - count} 句。${state.focus ? '当前关注词仍然有效。' : ''}`,
+        `本次导入　发现 ${clips.length} 句，新增 ${count} 句，去重 ${clips.length - count} 句。${state.focus ? '当前关注词仍然有效。' : ''}`,
       )
     } catch (err) {
       $('watch-status').textContent = err.message
     }
   }
-  $('watch-demo').onclick = () => importClips(fictionalCues, '检索问答（虚构演练）', true)
   $('load-cues').onclick = () => {
     $('clip-import').hidden = !$('clip-import').hidden
   }

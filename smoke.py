@@ -5,8 +5,9 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
-import server
 from playwright.sync_api import sync_playwright
+
+import server
 
 
 def fixture(ext):
@@ -40,6 +41,9 @@ def run(browser, base):
     t.set_default_timeout(4500)
     errors = []
     t.on("pageerror", lambda e: errors.append(str(e)))
+    network = []
+    t.on("request", lambda req: network.append(req.url.split("/")[-1]))
+    t.route("**/config", lambda r: r.fulfill(json={"codex": "ready", "configured": None}))
     t.goto(base)
 
     def fit():
@@ -59,8 +63,33 @@ def run(browser, base):
         old_box.wait_for_element_state("hidden")
 
     fit()
-    t.click("#quick")
+    assert t.is_disabled("#advance") and t.locator(".question").count() == 0
+    assert t.is_hidden("#research") and t.is_hidden("#audit-entry") and t.is_hidden("#observe")
+    assert "知课" not in t.inner_text("body") and "专属题库" not in t.inner_text("body")
+    t.click("#paste")
+    t.fill("#source", "太短")
+    assert t.is_disabled("#advance")
+    assert "config" not in network
+    t.fill("#source", "我们采用 RAG 检索增强生成，提供可核对的课件出处。\n平均检索时间缩短了 35%。")
+    t.click("#advance")
+    t.wait_for_selector("#provider-form")
+    fit()
+    assert "bank" not in network and t.is_hidden("#bank")
+    assert t.is_checked("input[value=codex]")
+    t.click("#edit-material")
+    assert "35%" in t.input_value("#source")
+    t.click("#advance")
+    t.click("#offline")
     t.wait_for_selector("#start")
+    assert not t.locator(".audit-summary").count() and "bank" not in network
+    t.click("#audit-entry")
+    assert t.input_value("#pairs") == ""
+    t.fill(
+        "#pairs",
+        "编号,原值,新值\nA01,100,82\nA02,100,85\nA03,100,79\nA04,100,81\nA05,100,76\nA06,100,80\nA07,100,70\nA08,300,97",
+    )
+    t.click("#attach")
+    t.wait_for_selector(".audit-summary")
     fit()
     assert "35%" in t.inner_text(".audit-summary")
     t.click("#bank .show-audit")
@@ -71,7 +100,7 @@ def run(browser, base):
     t.keyboard.press("Escape")
     t.fill("#owner0", "技术组")
     booklet = download("#save")
-    assert "技术组" in booklet and "幻灯片 5" in booklet
+    assert "技术组" in booklet and "第 2 行" in booklet
     t.click("#start")
     submit("我们采用 RAG 技术检索课件，统计了检索时间。")
     assert "8 对记录" in t.inner_text("#room h2")
@@ -82,7 +111,7 @@ def run(browser, base):
     submit("我还没做对照实验。")
     fit()
     report = download("#export")
-    assert all(x in report for x in ("67%", "数字待核", "21%", "幻灯片 5", "A08"))
+    assert all(x in report for x in ("67%", "数字待核", "21%", "第 2 行", "A08"))
     t.click("#retry")
     assert "8 对记录" in t.inner_text("#room h2")
     t.once("dialog", lambda dlg: dlg.accept())
@@ -100,11 +129,19 @@ def run(browser, base):
     assert "验证计划" in t.inner_text("#report")
     t.click("#again")
     t.click("#observe")
-    t.click("#watch-demo")
-    assert "新增 3 句" in t.inner_text("#watch-status")
-    t.click("#watch-demo")
-    assert "新增 0 句" in t.inner_text("#watch-status")
+    assert not t.locator("#watch-demo").count()
+    for expected in ("新增 3 句", "新增 0 句"):
+        t.click("#load-cues")
+        t.fill("#clip-label", "测试字幕")
+        t.fill(
+            "#cue-text",
+            "1\n00:00:10,000 --> 00:00:12,000\n评委：检索怎么防止错引？\n\n2\n00:00:13,000 --> 00:00:15,000\n选手：拒答。\n\n3\n00:00:20,000 --> 00:00:23,000\n评委：如果换一门课还有效吗？\n\n4\n00:00:26,000 --> 00:00:29,000\n如何验证？",
+        )
+        t.click("#parse")
+        assert expected in t.inner_text("#watch-status")
+
     t.click("#load-cues")
+    t.fill("#clip-label", "")
     vtt = "WEBVTT\n\n00:00.200 --> 00:00.600\n<v 评委>为什么选择向量检索？"
     t.set_input_files("#subtitle", {"name": "时间轴.vtt", "mimeType": "text/vtt", "buffer": vtt.encode()})
     t.wait_for_function('document.getElementById("cue-text").value.includes("检索")')
@@ -148,9 +185,6 @@ def run(browser, base):
     assert "为什么选择向量检索" in t.inner_text("#room h2")
     t.once("dialog", lambda dlg: dlg.accept())
     t.click('nav [data-page="1"]')
-    t.click("#back")
-    t.click("#drop-cases")
-    t.click("#quick")
     t.click("#observe")
     t.locator(".watch-row").filter(has_text="00:00:10").locator("[data-choose]").first.click()
     t.click("#start")
@@ -164,8 +198,7 @@ def run(browser, base):
     assert "如果换一门课" in t.inner_text(".duel")
     t.click("#train-next")
     assert "如果换一门课" in t.locator(".question").first.inner_text()
-    t.click("#back")
-    t.click("#drop-cases")
+
     t.evaluate("""() => {
       window.testFile=new File(['1\\n00:00:02,100 --> 00:00:03,900\\n如何验证结果？'],'sample.srt')
       window.showDirectoryPicker=async()=>({name:'测试目录',async *entries(){
@@ -186,9 +219,13 @@ def run(browser, base):
     t.click("#observe")
     t.click("#detach")
     t.keyboard.press("Escape")
+    t.click("#back")
+    assert t.locator(".question").count() == 0 and t.is_hidden("#research")
     t.set_input_files("#file", [fixture("pptx"), fixture("docx")])
     t.wait_for_function('document.getElementById("source").value.includes("92%")')
-    t.click("#build")
+    t.click("#advance")
+    t.click("#offline")
+    assert t.locator(".case-source").count() == 0 and t.locator(".audit-summary").count() == 0
     card = t.locator(".question").filter(has_text="口径核对")
     assert "幻灯片 1" in card.inner_text() and "第 2 段" in card.inner_text()
     card.locator(".cite").first.click()
@@ -197,6 +234,8 @@ def run(browser, base):
     t.click("#back")
     t.click("#paste")
     t.fill("#source", "我们测试了两种算法，耗时缩短了35%。\n<script>throw 1</script>")
+    t.click("#advance")
+    t.click("#offline")
     t.click("#audit-entry")
     t.fill("#pairs", "A,1,1\nA,2,1")
     assert t.is_disabled("#attach")
@@ -208,7 +247,7 @@ def run(browser, base):
     t.fill("#target", "40")
     assert "未达到" in t.inner_text("#out")
     t.click("#attach")
-    t.click("#build")
+    t.wait_for_selector(".audit-summary")
     assert "自设目标" in t.inner_text("#bank")
     t.click("#back")
     t.set_input_files("#file", str(Path(__file__).with_name("ai.md")))
@@ -217,7 +256,7 @@ def run(browser, base):
     t.wait_for_selector("#notice:not(:empty)")
     assert "项目二" in t.input_value("#source")
     # Controlled model path. An invalid citation must not replace an original one.
-    t.route("**/config", lambda r: r.fulfill(json=True))
+
     t.route(
         "**/bank",
         lambda r: r.fulfill(
@@ -232,13 +271,38 @@ def run(browser, base):
     t.reload()
     t.click("#paste")
     t.fill("#source", "课程项目采用 RAG 检索增强生成，降低错引。")
+    t.click("#advance")
+    t.click("#build")
+    t.wait_for_selector("#notice:has-text('缺少可核对的原文')")
+    assert t.is_visible("#connect") and not t.locator(".question").count()
+
+    def valid_request(route):
+        data = route.request.post_data_json
+        assert data["connection"]["kind"] == "manual"
+        first = data["candidates"][0]
+        route.fulfill(
+            json={"items": [{**first, "q": "模型提出的问题？", "hint": "准备依据", "follow": "证据？"}]}
+        )
+
+    t.unroute("**/bank")
+    t.route("**/bank", valid_request)
+    t.check("input[value=manual]")
+    t.fill("#api-name", "test-model")
+    t.fill("#api-url", "https://example.test/v1/chat/completions")
+    t.fill("#api-key", "unit-test")
     t.click("#build")
     t.wait_for_selector("#start:visible")
-    assert "虚构" not in t.inner_text("#bank")
+    assert "模型提出的问题" in t.inner_text("#bank") and not t.input_value("#api-key")
     t.click("#start")
     submit("我们的系统使用RAG。")
     submit("阈值取0.8。")
     assert "阈值" in t.inner_text("#room h2")
+    t.once("dialog", lambda d: d.accept())
+    t.click('nav [data-page="0"]')
+    t.once("dialog", lambda d: d.accept())
+    t.click("#clear-material")
+    assert not t.input_value("#source") and t.is_disabled("#advance")
+    assert t.locator(".question").count() == 0 and not t.input_value("#api-key")
     assert not errors, errors
     t.close()
 

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { audit, trialSample, parsePairs, challenge } from './audit.mjs'
+import { audit, parsePairs, challenge } from './audit.mjs'
 import {
   assess,
   makeBank,
@@ -10,6 +10,16 @@ import {
   firstQuestion,
   mergeModelQuestions,
 } from './evidence.mjs'
+
+const trialSample = `样本,原耗时,新耗时
+A01,100,82
+A02,100,85
+A03,100,79
+A04,100,81
+A05,100,76
+A06,100,80
+A07,100,70
+A08,300,97`
 
 test('paired observations, strict decimal boundaries and malformed rows', () => {
   const out = audit(trialSample, 35)

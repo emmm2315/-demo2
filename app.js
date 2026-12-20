@@ -1,11 +1,4 @@
-import {
-  assignAudit,
-  openAudit,
-  getAuditQuestion,
-  summaryText,
-  trialChallenge,
-  unlinkReference,
-} from './audit-ui.mjs'
+import { assignAudit, openAudit, getAuditQuestion, summaryText, trialChallenge } from './audit-ui.mjs'
 import {
   openWatch,
   viewOrigin,
@@ -38,8 +31,7 @@ const contests = {
   大学生创新创业训练计划: ['研究目标', '可行性', '阶段成果'],
   课程汇报: ['知识应用', '实现过程', '实验结果'],
 }
-let ai = false,
-  material,
+let material,
   contest,
   focus,
   items,
@@ -63,117 +55,215 @@ let screen = 0,
   requesting = false,
   dossier = '',
   chosen = []
-const labels = ['项目材料', '专属题库', '模拟答辩', '评估报告']
+let blocks = [],
+  original = '',
+  trainingBlocks = [],
+  uploading = false,
+  selected = 0,
+  refList = []
+let connection = null,
+  bankRows = [],
+  materialName = '',
+  checkVersion = 0
+const stages = [
+  [0, 'setup', '提交材料'],
+  ['connect', 'connect', '接入模型'],
+  [1, 'bank', '选题'],
+  [2, 'room', '答辩'],
+  [3, 'report', '复盘'],
+]
+const extras = $('extras')
 function page(n) {
+  const current = stages.findIndex(([step]) => step === n)
   screen = n
-  $('observe').hidden = n === 2
-  $('research').hidden = n === 2
-  document.querySelectorAll('main>section').forEach((s, i) => (s.hidden = i !== n))
-  document.querySelector('nav').innerHTML = labels
-    .map((s, i) => {
-      const done = i < n && !(i === 2 && n === 3)
-      return `<button type="button" ${done ? '' : 'disabled'} data-page="${i}" class="${i <= n ? 'active' : ''}" ${i === n ? 'aria-current="step"' : ''}><b>${i < n ? '✓' : i + 1}</b>${s}</button>`
+  $('mode').hidden = n === 0 || n === 'connect'
+  if (!$('mode').hidden)
+    $('mode').textContent = connection
+      ? connection.kind === 'codex'
+        ? 'Codex 训练'
+        : 'API 训练'
+      : '本地规则'
+  for (const [step, id] of stages) $(id).hidden = step !== n
+  document.querySelector('nav').innerHTML = stages
+    .map(([step, _, label], i) => {
+      const canReturn = i < current && !(step === 2 && n === 3)
+      return `<button type="button" ${canReturn ? '' : 'disabled'} data-page="${step}" class="${i <= current ? 'active' : ''}" ${i === current ? 'aria-current="step"' : ''}><b>${i < current ? '✓' : i + 1}</b>${label}</button>`
     })
     .join('<hr>')
   scrollTo(0, 0)
 }
+function resetTraining() {
+  clearInterval(tick)
+  stopMic()
+  window.speechSynthesis?.cancel()
+  connection = null
+  $('api-key').value = ''
+  log = []
+  items = []
+  bankRows = []
+  refList = []
+  extras.hidden = true
+  $('setup').after(extras)
+  $('bank').replaceChildren()
+  for (const section of ['room', 'report']) $(section).replaceChildren()
+}
+function editMaterial() {
+  if (requesting || uploading) return
+  checkVersion++
+  resetTraining()
+  warn('')
+  page(0)
+  update()
+  $('material-title').focus({ preventScroll: true })
+}
 document.querySelector('nav').onclick = (e) => {
   const el = e.target.closest('button[data-page]')
-  if (!el || el.disabled || requesting) return
-  const n = +el.dataset.page
+  if (!el || el.disabled || requesting || uploading) return
   if (screen === 2) {
-    if (!confirm('退出当前训练？本轮作答将被清空，材料和题库会保留。')) return
+    if (!confirm('退出当前训练？本轮作答会清空。')) return
     clearInterval(tick)
     stopMic()
     window.speechSynthesis?.cancel()
   }
   warn('')
-  page(n)
+  if (el.dataset.page === '0') return editMaterial()
+  if (el.dataset.page === 'connect') return connectModel()
+  page(+el.dataset.page)
 }
 $('help').onclick = () => $('helper').showModal()
 $('dismiss').onclick = () => $('helper').close()
-page(0)
 $('contest').innerHTML = Object.keys(contests)
   .map((s) => `<option>${s}</option>`)
   .join('')
 $('contest').onchange = () =>
   ($('focus').innerHTML = contests[$('contest').value].map((s) => `<span>${s}</span>`).join(''))
 $('contest').onchange()
+page(0)
 
-let blocks = [],
-  original = '',
-  trainingBlocks = [],
-  demoMode = false,
-  uploading = false
-let selected = 0,
-  refList = [],
-  sampleScenario = false
-const config = fetch('/config')
-  .then((r) => r.json())
-  .then((v) => {
-    ai = v
-    if (v) {
-      $('mode').textContent = '模型训练'
-      $('remote-info').hidden = false
+function syncOptions() {
+  const kind = document.querySelector('[name=provider]:checked')?.value
+  const manual = kind === 'manual'
+  $('manual-fields').hidden = !manual
+  for (const el of $('manual-fields').querySelectorAll('input')) {
+    el.disabled = !manual
+    el.required = manual
+  }
+  $('data-note').textContent =
+    `确认后，${kind === 'codex' ? 'Codex ' : '所选服务'}会收到正文前 16000 字、引用片段和后续作答。请先移除敏感信息。`
+}
+function showOptions(config) {
+  const entries = []
+  if (config.codex === 'ready') entries.push(['codex', '本机 Codex', '已登录，使用当前账号的模型额度。'])
+  if (config.configured)
+    entries.push(['configured', '已配置的模型', config.configured.model + ' · ' + config.configured.host])
+  entries.push(['manual', '兼容 API', '使用自己的接口地址、模型名称和密钥。'])
+  $('provider-options').innerHTML = entries
+    .map(
+      ([id, text, note], i) =>
+        `<label class="provider"><input type="radio" name="provider" value="${id}" ${i === 0 ? 'checked' : ''}><span><b>${text}</b><small>${esc(note)}</small></span></label>`,
+    )
+    .join('')
+  $('detect-status').textContent =
+    config.codex === 'login'
+      ? '本机 Codex 尚未登录。登录后可以返回此步重新检测。'
+      : entries.length === 1
+        ? '未检测到已配置的模型。可填入自己的兼容接口。'
+        : ''
+  $('provider-form').hidden = false
+  syncOptions()
+}
+$('provider-options').onchange = syncOptions
+async function connectModel() {
+  if (requesting || uploading) return
+  const raw = $('source').value
+  if (chars(raw) < 10 || !excerpts(currentBlocks()).length) {
+    warn('请先添加能描述项目的材料，至少 10 个文字或数字。')
+    return
+  }
+  resetTraining()
+  material = raw.trim()
+  trainingBlocks = currentBlocks()
+  contest = $('contest').value
+  focus = contests[contest]
+  const version = ++checkVersion
+  warn('')
+  page('connect')
+  $('connect-title').focus({ preventScroll: true })
+  $('project-size').textContent = `${contest} · ${chars(material)} 字 · ${trainingBlocks.length} 处引文定位`
+  $('file-summary').textContent =
+    materialName && raw === original ? materialName : materialName ? '已编辑的项目材料' : '粘贴的项目介绍'
+  $('provider-form').hidden = true
+  $('detect-status').textContent = '正在检查本机的接入方式…'
+  try {
+    const res = await fetch('/config', { cache: 'no-store', signal: AbortSignal.timeout(8500) })
+    if (!res.ok) throw Error()
+    const config = await res.json()
+    if (screen === 'connect' && checkVersion === version) showOptions(config)
+  } catch {
+    if (screen === 'connect' && checkVersion === version) {
+      $('detect-status').textContent = '模型服务无响应，请检查本机服务后重试。'
+      warn('未发送材料。可以返回上一步重试，或选择本地规则。')
     }
-  })
-  .catch(() => warn('模型配置不可用，使用本地规则。'))
+  }
+}
+$('advance').onclick = connectModel
+$('edit-material').onclick = editMaterial
+$('provider-form').onsubmit = (e) => {
+  e.preventDefault()
+  const kind = document.querySelector('[name=provider]:checked')?.value
+  if (!kind) return
+  let options = { kind }
+  if (kind === 'manual') {
+    const endpoint = $('api-url').value.trim()
+    let u
+    try {
+      u = new URL(endpoint)
+    } catch {
+      return warn('请填写完整的兼容接口地址。')
+    }
+    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
+    if (
+      (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) ||
+      u.username ||
+      u.password ||
+      u.search ||
+      u.hash
+    )
+      return warn('请用 HTTPS 接口或本机地址，不要在地址里包含凭据和参数。')
+    options = { kind, url: endpoint, model: $('api-name').value.trim(), key: $('api-key').value.trim() }
+    if (!options.key || !options.model) return warn('请填写模型名称和密钥。')
+  }
+  generateBank(options)
+}
+$('offline').onclick = () => generateBank(null)
 
 function sourceMode(paste, focus = true) {
   $('source').hidden = !paste
   $('drop').hidden = paste
   $('from-file').setAttribute('aria-pressed', String(!paste))
   $('paste').setAttribute('aria-pressed', String(paste))
-  $('view-source').hidden = paste || !$('source').value
+  update()
   if (paste && focus) $('source').focus()
 }
 function currentBlocks() {
   const raw = $('source').value
   return raw === original && blocks.length ? blocks : textBlocks(raw, blocks.length ? '编辑稿' : '粘贴材料')
 }
-function chosenSummary() {
-  $('chosen-case').hidden = !chosen.length
-  $('chosen-case').innerHTML = chosen.length
-    ? `<div class="row"><b>研究与字幕 · 已选 ${chosen.length} 题</b><button class="link" id="drop-cases">清除选题</button></div>
-    <p>首问　${esc(chosen[0].q)}</p>`
-    : ''
-  if ($('drop-cases'))
-    $('drop-cases').onclick = () => {
-      chosen = []
-      chosenSummary()
-    }
-}
+
 function includeCase(x) {
+  if (![1, 3].includes(screen) || !material || !bankRows.length) return false
   if (
     chosen.length >= 8 &&
     !chosen.some((item) => item.id === x.case.id) &&
     !confirm('最多选 8 条，继续会替换最早选入的题目。是否继续？')
   )
     return false
-  chosen = [x.case, ...chosen.filter((y) => y.id !== x.case.id)].slice(0, 8)
-  chosenSummary()
-  if (screen === 0) {
-    warn($('source').value.trim() ? '已选为首问，生成题库后生效。' : '已保留选题，请导入项目材料或填入示例。')
-    return
-  }
-  const previous = Object.fromEntries(['judge', 'limit', 'rounds'].map((id) => [id, $(id).value]))
-  const speak = $('speak').checked
-  const owners = new Map(items.map((q, i) => [q.case?.id || q.q, $('owner' + i).value]))
-  const existing = items.filter((y) => y.case?.id !== x.case.id)
-  items = [x, ...existing]
-    .filter((y) => !y.case || chosen.some((c) => c.id === y.case.id))
-    .map((y, i) => ({ ...y, id: i + 1 }))
-  renderBank()
-  items.forEach((q, i) => ($('owner' + i).value = owners.get(q.case?.id || q.q) || ''))
-  for (const [id, value] of Object.entries(previous)) $(id).value = value
-  $('speak').checked = speak
-  $('selection').value = '1'
-  $('selection').onchange()
+  chosen = [x.case, ...chosen.filter((item) => item.id !== x.case.id)].slice(0, 8)
+  refreshBank('case')
   warn('已加入题库并设为首问。')
 }
 $('observe').onclick = () => {
-  if (uploading || requesting) return
-  openWatch(excerpts(screen === 0 ? currentBlocks() : trainingBlocks), includeCase)
+  if (screen === 1 && !requesting) openWatch(excerpts(trainingBlocks), includeCase)
 }
 function projectReference(item, parts) {
   if (!item.anchor) return rankSources([item], parts)[0]?.ref
@@ -188,15 +278,8 @@ const openStudy = researchLab({
   material: () => (screen === 0 ? $('source').value : material),
   example: '例如，研究同类产品怎么证明效果，找出我们的演示和验证还缺什么。',
   actionLabel: '加入题库并设为首问',
-  restoreQuotes: (job) => {
-    const snippets = [...new Set(job.findings.map((f) => f.project_quote))]
-    setBlocks(
-      snippets.map((text, i) => ({ text, file: '研究记录 · 仅含项目引文', loc: '引文 ' + (i + 1) })),
-      '从研究记录恢复的项目片段（非全文）',
-    )
-  },
   mark: (value) => {
-    $('research-start').textContent = value ? '研究 · ' + value : '先做自主研究'
+    $('research').textContent = value ? '研究 · ' + value : '自主研究'
     $('research').classList.toggle('flagged', !!value)
   },
   apply: (f, job) => {
@@ -216,114 +299,107 @@ const openStudy = researchLab({
       at: f.at,
     }
     const parts = excerpts(screen === 0 ? currentBlocks() : trainingBlocks)
-    const accepted = includeCase(makeCaseQuestion(item, projectReference(item, parts)))
-    if (accepted === false) return false
-    if (screen === 0) $('build').click()
+    return includeCase(makeCaseQuestion(item, projectReference(item, parts)))
   },
 })
-$('research').onclick = $('research-start').onclick = () => {
-  if (!uploading && !requesting) openStudy()
+
+$('research').onclick = () => {
+  if (screen === 1 && !requesting) openStudy()
 }
 $('from-file').onclick = () => sourceMode(false)
 $('paste').onclick = $('view-source').onclick = () => sourceMode(true)
-$('audit-entry').onclick = () => openAudit(currentBlocks())
+$('audit-entry').onclick = () => {
+  if (screen !== 1) return
+  const before = getAuditQuestion()
+  openAudit(trainingBlocks)
+  $('audit').addEventListener(
+    'close',
+    () => {
+      if (screen !== 1) return
+      const current = getAuditQuestion()
+      if (current?.ref !== before?.ref || current?.q !== before?.q) {
+        refreshBank(current ? 'audit' : 'items')
+        warn(current ? '已按你的配对数据添加核验题。' : '已移除核验题。')
+      }
+    },
+    { once: true },
+  )
+}
 $('drop').ondragenter = () => $('drop').classList.add('drag')
 $('drop').ondragleave = () => $('drop').classList.remove('drag')
 function update() {
   const value = $('source').value
-  const changed = blocks.length && value !== original
+  const count = chars(value)
+  const changed = blocks.length > 0 && value !== original
   $('restore').hidden = !changed
-  const info = changed
-    ? '已修改，按编辑后的行号定位'
+  $('clear-material').hidden = !value && !blocks.length
+  $('view-source').hidden = !$('source').hidden || !value
+  $('advance').disabled = uploading || count < 10
+  $('advance').textContent = count >= 10 ? '下一步 · 接入模型　→' : '添加材料后继续'
+  const details = changed
+    ? '按编辑稿行号定位'
     : blocks.length
-      ? `${blocks.length} 处原文可定位`
-      : '粘贴后按行号定位'
-  $('count').textContent = `${chars(value)} 字　·　${info}`
+      ? blocks.length + ' 处原文可定位'
+      : '按行号定位'
+  $('count').textContent =
+    count >= 10 ? `${count} 字 · ${details}` : value ? `还需 ${10 - count} 个文字或数字` : ''
+  $('drop').classList.toggle('loaded', count >= 10)
+  if (!value && !materialName) $('filename').innerHTML = '拖入文件，或<span>点击选择</span>'
+  else
+    $('filename').textContent = value
+      ? changed
+        ? '已编辑的项目材料'
+        : materialName || '已粘贴项目介绍'
+      : '选择新文件'
+  $('types').textContent = value ? '点击更换文件' : 'PDF、PPTX、DOCX、TXT、MD · 最多 8 份，单份 15 MB'
+}
+function discardExtras() {
+  chosen = []
+  assignAudit()
+  material = ''
+  trainingBlocks = []
 }
 $('source').oninput = () => {
-  if ($('source').value !== original) demoMode = false
-  if (getAuditQuestion()?.ref.blockIndex >= 0) {
-    unlinkReference()
-    warn('材料变更，已保留配对数据，核验改用自设目标。可重新选择对应的原句。')
-  }
+  if (chosen.length || getAuditQuestion()) discardExtras()
+  warn('')
   update()
 }
 $('restore').onclick = () => {
   $('source').value = original
-  unlinkReference()
+  discardExtras()
   update()
   warn('')
 }
-function setBlocks(list, title, demo = false) {
+$('clear-material').onclick = () => {
+  if (!confirm('清空当前项目材料以及关联的选题和核验数据？')) return
+  blocks = []
+  original = ''
+  materialName = ''
+  $('source').value = ''
+  discardExtras()
+  sourceMode(false)
+  warn('')
+  $('drop').focus()
+}
+function setBlocks(list, title) {
+  discardExtras()
   blocks = list
-  demoMode = demo
+  materialName = title
   original = list
     .map((b) => b.text)
     .join('\n')
     .replace(/\r\n?/g, '\n')
   $('source').value = original
-  $('filename').textContent = title
   sourceMode(false)
-  assignAudit(demo ? { ...excerpts(list).find((ref) => ref.quote.includes('35%')) } : null)
-  update()
   warn('')
 }
 update()
-function sample() {
-  if (
-    ($('source').value.trim() || getAuditQuestion()) &&
-    (!demoMode || $('source').value !== original) &&
-    !confirm('示例会替换当前项目材料和配对数据。继续吗？')
-  )
-    return false
-  setBlocks(
-    [
-      {
-        file: '知课 · 路演稿（示例）',
-        loc: '幻灯片 1',
-        text: '知课面向高校学生，解决复习时知识点散落在多份课件中的问题。',
-      },
-      {
-        file: '知课 · 路演稿（示例）',
-        loc: '幻灯片 3',
-        text: '我们采用 RAG 检索增强生成，先从课程向量库召回段落，再为回答标注课件页码。',
-      },
-      { file: '知课 · 路演稿（示例）', loc: '幻灯片 5', text: '与关键词搜索相比，平均检索时间缩短了 35%。' },
-      {
-        file: '知课 · 试用纪要（示例）',
-        loc: '第 1 段',
-        text: '试用小组邀请了 30 名学生完成两轮章节检索任务。',
-      },
-      {
-        file: '知课 · 试用纪要（示例）',
-        loc: '第 2 段',
-        text: '第二轮试用中，平均检索时间缩短了 21%，仍有一部分引用来自错误的章节。',
-      },
-      {
-        file: '知课 · 试用纪要（示例）',
-        loc: '第 3 段',
-        text: '下一步计划接入更多课程，并完善不同课程之间的数据权限管理。',
-      },
-    ],
-    '知课 · 路演稿和试用纪要（虚构示例）',
-    true,
-  )
-  return true
-}
-$('demo').onclick = sample
-$('quick').onclick = () => {
-  if (sample()) $('build').click()
-}
 function lockSetup(busy) {
   uploading = busy
   for (const el of $('setup').querySelectorAll('input,button,select,textarea')) el.disabled = busy
+  if (!busy) update()
 }
-$('drop').onkeydown = (e) => {
-  if (['Enter', ' '].includes(e.key)) {
-    e.preventDefault()
-    $('file').click()
-  }
-}
+$('drop').onclick = () => $('file').click()
 $('drop').ondragover = (e) => e.preventDefault()
 $('drop').ondrop = (e) => {
   $('drop').classList.remove('drag')
@@ -364,28 +440,32 @@ async function upload(files) {
 }
 
 async function infer(task, extra, valid) {
-  if (!ai) return
+  if (!connection) return
   requesting = true
-  warn('评委正在分析…')
+  warn(task === 'bank' ? '正在根据已提交的项目材料出题…' : '评委正在分析…')
   try {
     const r = await fetch('/' + task, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contest, focus, material: material.slice(0, 16000), ...extra }),
-      signal: AbortSignal.timeout(33000),
+      body: JSON.stringify({ connection, contest, focus, material: material.slice(0, 16000), ...extra }),
+      signal: AbortSignal.timeout(connection.kind === 'codex' ? 210000 : 70000),
     })
-    if (!r.ok) throw Error()
     const data = await r.json()
-    if (!valid(data)) throw Error()
+    if (!r.ok || !valid(data)) throw Error()
     warn('')
     return data
   } catch {
-    warn('模型请求失败或引用未通过核对，本次使用本地规则。')
+    if (task === 'bank') {
+      warn(
+        connection.kind === 'codex'
+          ? 'Codex 未成功出题。请检查登录状态和网络，或选择其他方式。'
+          : '模型未成功出题。请检查接口地址、密钥、模型名和网络后重试。',
+      )
+    } else warn('本次模型回答未通过验证，已改用本地规则。')
   } finally {
     requesting = false
   }
 }
-
 function locationText(ref) {
   return `${ref.file} · ${ref.loc}`
 }
@@ -427,42 +507,71 @@ document.addEventListener('click', (e) => {
   $('passage').querySelector('mark').scrollIntoView({ block: 'center' })
 })
 
-$('build').onclick = async () => {
-  const raw = $('source').value
-  material = raw.trim()
-  if (chars(material) < 10) return warn('请先填入至少 10 字的项目介绍。')
-  contest = $('contest').value
-  focus = contests[contest]
-  trainingBlocks = currentBlocks()
-  sampleScenario = demoMode && raw === original
+async function generateBank(options) {
+  if (
+    screen !== 'connect' ||
+    uploading ||
+    requesting ||
+    chars(material) < 10 ||
+    material !== $('source').value.trim()
+  )
+    return
   const rows = makeBank(excerpts(trainingBlocks), focus)
-  if (!rows.length) return warn('没有提取到可用于提问的语句，请补充完整的项目描述。')
+  if (!rows.length) return warn('未找到完整的项目描述，请返回补充材料。')
+  checkVersion++
   warn('')
-  lockSetup(true)
+  $('connect-fields').disabled = true
+  $('offline').disabled = $('edit-material').disabled = true
+  $('build').textContent = '正在生成，请稍候…'
+  connection = options
   try {
-    await config
     const candidates = rows
       .filter((x) => !x.other)
       .map((x) => ({ id: x.id, tag: x.tag, quote: x.ref.quote, q: x.q }))
     const result = await infer('bank', { candidates }, (d) => Array.isArray(d?.items))
-    items = mergeModelQuestions(rows, result)
-    const extra = getAuditQuestion()
-    if (extra) items = [extra, ...items].map((x, i) => ({ ...x, id: i + 1 }))
-    if (chosen.length) {
-      const parts = excerpts(trainingBlocks)
-      items = [...chosen.map((c) => makeCaseQuestion(c, projectReference(c, parts))), ...items].map(
-        (x, i) => ({ ...x, id: i + 1 }),
-      )
+    if (options && !result) {
+      connection = null
+      return
     }
-    dossier = summaryText()
-    if (result && !items.some((x) => x.generated)) warn('模型返回的引用无法核对，已改用本地题库。')
-    refList = []
-    renderBank()
+    bankRows = mergeModelQuestions(rows, result)
+    if (options && !bankRows.some((x) => x.generated)) {
+      connection = null
+      warn('模型返回的题目缺少可核对的原文。请重试或明确选择本地出题。')
+      return
+    }
+    $('api-key').value = ''
+    refreshBank('initial')
   } finally {
-    lockSetup(false)
+    $('connect-fields').disabled = false
+    $('offline').disabled = $('edit-material').disabled = false
+    $('build').textContent = '确认接入并生成题库　→'
   }
 }
-
+function refreshBank(reason) {
+  const remembered = [1, 3].includes(screen)
+    ? {
+        owner: new Map(items.map((q, i) => [q.case?.id || q.q, $('owner' + i).value])),
+        config: ['judge', 'limit', 'rounds'].map((k) => [k, $(k).value]),
+        speak: $('speak').checked,
+      }
+    : null
+  const extra = getAuditQuestion()
+  const parts = excerpts(trainingBlocks)
+  const additional = chosen.map((c) => makeCaseQuestion(c, projectReference(c, parts)))
+  items = [...additional, ...(extra ? [extra] : []), ...bankRows].map((row, i) => ({ ...row, id: i + 1 }))
+  dossier = summaryText()
+  refList = []
+  renderBank()
+  if (remembered) {
+    for (const [id, value] of remembered.config) $(id).value = value
+    $('speak').checked = remembered.speak
+    items.forEach((row, i) => ($('owner' + i).value = remembered.owner.get(row.case?.id || row.q) || ''))
+  }
+  if (reason === 'audit') {
+    $('selection').value = String(items.find((x) => x.audit).id)
+    $('selection').onchange()
+  }
+}
 function auditPanel(compact = false) {
   if (!dossier) return ''
   return `<div class="audit-summary ${compact ? 'mini' : ''}"><div><b>实验复算</b><p>${esc(dossier)}</p></div>
@@ -473,25 +582,26 @@ function renderBank() {
   const count = new Set(trainingBlocks.map((b) => b.file)).size
   $('bank').innerHTML = `<div class="row heading"><h1>专属问答库</h1>
     <button class="link" id="back">← 修改材料</button></div>
-    <p>${contest}　·　${count} 份材料　·　${items.length} 个考点　·　${n ? n + ' 题由模型改写' : '本地出题'}${chosen.length ? '，含 ' + chosen.length + ' 条选题' : ''}</p>
+    <p>${contest}　·　${count} 份材料　·　${items.length} 个考点　·　${n ? n + ' 题由模型改写' + (n < bankRows.length ? '，其余基础题用本地规则' : '') : '本地出题'}${chosen.length ? '，含 ' + chosen.length + ' 条选题' : ''}</p>
     <article class="controls">
       <div class="row">
         <label>评委风格<select id="judge"><option>技术架构师</option><option>投资人</option><option>严厉评委</option></select></label>
         <label>首问考点<select id="selection"><option value="0">评委自动选择</option>
-          ${items.map((x) => `<option value="${x.id}">0${x.id} · ${esc(x.tag)}</option>`).join('')}</select></label>
+          ${items.map((x) => `<option value="${x.id}">${String(x.id).padStart(2, '0')} · ${esc(x.tag)}</option>`).join('')}</select></label>
         <label>陈述时长<select id="limit">${[3, 1, 5, 8].map((n) => `<option value="${n}">${n} 分钟</option>`).join('')}</select></label>
         <label>问答轮数<select id="rounds"><option value="3">3 轮</option><option value="5">5 轮</option></select></label>
         <label><input id="speak" type="checkbox">朗读提问</label>
         <button id="start">进入模拟答辩 →</button>
       </div>
     </article>
+    <div id="supplements"></div>
     ${auditPanel()}
     <div class="row toolbar"><small>点击引文查看上下文。可指定首问，再按回答连续追问。</small>
       <button class="link" id="save">导出分工手册 ↓</button></div>
     <div class="questions">${items
       .map(
         (x, i) => `<article class="question" data-id="${x.id}">
-      <div class="row"><em>0${x.id}　${esc(x.tag)}</em>${x.generated ? '<small>模型改写</small>' : ''}
+      <div class="row"><em>${String(x.id).padStart(2, '0')}　${esc(x.tag)}</em>${x.generated ? '<small>模型改写</small>' : ''}
         <button class="link pick" data-id="${x.id}">设为首问</button></div>
       <h3>${esc(x.q)}</h3>${detailButton(x)}${citations(x)}
       <details><summary>深度追问与回答思路</summary>
@@ -500,6 +610,8 @@ function renderBank() {
     </article>`,
       )
       .join('')}</div>`
+  $('supplements').append(extras)
+  extras.hidden = false
   $('selection').onchange = () => {
     document.querySelectorAll('.question').forEach((card) => {
       const picked = card.dataset.id === $('selection').value
@@ -519,10 +631,7 @@ function renderBank() {
     $('selection').value = '1'
     $('selection').onchange()
   }
-  $('back').onclick = () => {
-    warn('')
-    page(0)
-  }
+  $('back').onclick = editMaterial
   $('start').onclick = start
   $('save').onclick = () =>
     download(
@@ -637,23 +746,6 @@ async function listen() {
   }
 }
 
-function tryAnswer(question, i) {
-  if (!i)
-    return '知课帮助大学生快速查找课件里的知识点。我们用 RAG 检索原文并显示引用页码，邀请了 30 名学生参加试用。'
-  if (question.row?.audit && question.key === 'open')
-    return '按两列的平均检索时间计算，降幅达到 35%。我们还没单独测试耗时最长的记录。'
-  if (question.key === 'influence')
-    return 'A08 的原始耗时是其他记录的三倍。按均值计算时，它在总耗时里的权重更高。'
-  if (question.key === 'weight')
-    return '如果每个样本代表一名用户，可以把每人降幅等权平均，得到约 26.83%。报告里也应保留总耗时的降幅。'
-  if (question.key === 'threshold' || question.key === 'sample') return '目前还没有做过严格的对照实验。'
-  if (question.key === 'plan') return '准备在相同的 100 条问题上对比两种方案，统计错引和拒答的次数。'
-  if (question.key === 'open' && question.row.kind === 'compare')
-    return '35% 是路演稿里的数据，21% 来自第二轮。我们还没核对这两次的样本。'
-  if (question.row.kind === 'retrieval') return '我们设置了相似度阈值，低于 0.8 就拒绝回答。'
-  return '这次试用主要招募了本班的 30 名学生，暂时没有更大规模的测试。'
-}
-
 function historyPayload() {
   return log.map(({ q, a, sec }) => ({ q, a, sec }))
 }
@@ -697,7 +789,6 @@ function turn(question) {
  <h2>${esc(q)}</h2>
  <textarea id="answer" aria-label="本轮回答" maxlength="12000" placeholder="键入回答，或开启语音后发言。确认转写完成再提交。"></textarea><p id="interim"></p>
  <div class="row"><button class="alt" id="mic">开启语音输入</button>
- ${sampleScenario ? '<button class="link" id="try">试填示例回答</button>' : ''}
  <button id="submit">${i === rounds ? '查看报告' : i ? '提交回答 →' : '结束陈述，开始问答 →'}</button></div>
  <small class="disclaimer">语音识别可能使用浏览器的在线服务，音量在本地分析，不保存录音。</small>
  </article>
@@ -717,12 +808,6 @@ function turn(question) {
     }
   }
   $('answer').focus({ preventScroll: true })
-  if (row?.case && $('try')) $('try').remove()
-  if ($('try'))
-    $('try').onclick = () => {
-      $('answer').value = tryAnswer(question, i)
-      $('answer').focus()
-    }
   function read() {
     stopMic()
     if (!window.speechSynthesis) return warn('浏览器不支持朗读。')
