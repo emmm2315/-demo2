@@ -20,8 +20,9 @@ let directory = null,
   lastScan = '',
   unseen = 0
 const cursors = new Map()
+const OBSERVE_LABEL = '从字幕选题'
 function updateBadge() {
-  $('observe').textContent = '本地字幕' + (unseen ? ' · ' + unseen : '')
+  $('observe').textContent = OBSERVE_LABEL + (unseen ? ' · ' + unseen : '')
 }
 async function checkFolder() {
   if (!directory || scanning) return

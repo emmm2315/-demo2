@@ -1,10 +1,27 @@
 :root {
-  --ink: #181d30;
-  --blue: #294dea;
-  --soft: #eef2ff;
-  --muted: #646c82;
-  --edge: #e1e5ef;
-  --paper: #f6f7fb;
+  --paper: #f7f6f3;
+  --subtle: #efece6;
+  --surface: #fff;
+  --hover: #f2f0eb;
+  --ink: #141413;
+  --ink-secondary: #575653;
+  --muted: #85837d;
+  --edge: #e4e3df;
+  --edge-strong: #cfcbc4;
+  --primary: #18181b;
+  --primary-hover: #27272a;
+  --blue: #1d4ed8;
+  --soft: #f2f0eb;
+  --signal-amber: #9a5b13;
+  --signal-amber-bg: #fef7ec;
+  --signal-amber-edge: #f2dec0;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --font-mono:
+    ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, 'PingFang SC', 'Microsoft YaHei UI',
+    'Microsoft YaHei', sans-serif;
 }
 * {
   box-sizing: border-box;
@@ -17,7 +34,11 @@ body {
   background: var(--paper);
   color: var(--ink);
   font:
-    15px/1.65 'Segoe UI',
+    14px/1.6 -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    'PingFang SC',
+    'Hiragino Sans GB',
     'Microsoft YaHei UI',
     'Microsoft YaHei',
     sans-serif;
@@ -31,13 +52,13 @@ body {
 .dialog-foot {
   position: sticky;
   z-index: 1;
-  background: white;
-  padding: 16px 24px;
+  background: var(--surface);
+  padding: 14px 20px;
   border-bottom: 1px solid var(--edge);
   top: 0;
 }
 .dialog-head h2 {
-  font-size: 20px;
+  font-size: 16px;
   margin: 0;
 }
 .dialog-foot {
@@ -48,8 +69,11 @@ body {
 .audit-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-  gap: 24px;
-  padding: 22px 24px;
+  gap: 22px;
+  padding: 20px;
+}
+.audit-layout > * {
+  min-width: 0;
 }
 .measure,
 .criteria label {
@@ -77,51 +101,55 @@ body {
 }
 .measure .row b {
   margin-right: auto;
-  font-size: 14px;
+  font-size: 13.5px;
 }
 .measure .row button {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .measure p {
   font-size: 13px;
 }
 #pairs {
   font:
-    14px/1.6 Consolas,
-    'Microsoft YaHei',
-    monospace;
+    13px/1.65 var(--font-mono);
+  font-variant-numeric: tabular-nums;
   min-height: 212px;
 }
 #out {
-  padding: 18px;
+  padding: 16px;
   background: var(--paper);
-  border-radius: 15px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-md);
   font-size: 14px;
   overflow-wrap: anywhere;
 }
 .numbers {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   font-size: 13px;
   color: var(--muted);
   gap: 12px;
 }
 .numbers b {
   font-size: clamp(18px, 1.8vw, 25px);
-  color: var(--blue);
+  color: var(--ink);
   display: block;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 .numbers span + span b {
-  color: var(--ink);
+  color: var(--ink-secondary);
 }
 .sensitivity {
   margin: 14px 0;
-  background: #e8eefe;
-  color: #294078;
-  padding: 12px;
-  border-radius: 10px;
+  background: var(--signal-amber-bg);
+  border: 1px solid var(--signal-amber-edge);
+  color: var(--signal-amber);
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
 }
 .sweep {
   margin: 7px 0;
@@ -138,30 +166,41 @@ body {
   text-align: left;
   color: var(--ink);
   font-size: 12px;
-  background: none;
-  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  border-color: transparent;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
 }
 .sweep button b {
   text-align: right;
   font-weight: 500;
 }
 .bar {
-  height: 7px;
-  background: #e1e6f1;
-  border-radius: 7px;
+  height: 6px;
+  background: #e5e3dd;
+  border-radius: 2px;
+  overflow: hidden;
 }
 .bar span {
   display: block;
-  background: #9babe4;
+  background: #575653;
   height: 100%;
-  border-radius: 7px;
+  border-radius: 2px;
 }
-.sweep button[aria-pressed='true'] {
-  background: #e4eafe;
-  color: #2445ca;
+.sweep button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: transparent;
+}
+.sweep button[aria-pressed='true'],
+.sweep button[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--subtle);
+  color: var(--ink);
+  border-color: transparent;
 }
 .sweep button[aria-pressed='true'] .bar span {
-  background: var(--blue);
+  background: var(--ink);
 }
 .probe,
 #out details {
@@ -178,7 +217,7 @@ body {
   border-bottom: 1px solid var(--edge);
 }
 .watch-content {
-  padding: 19px 25px;
+  padding: 16px 20px;
 }
 .watch-tools {
   display: flex;
@@ -192,13 +231,13 @@ body {
 }
 .watch-tools button,
 .match button {
-  font-size: 14px;
+  font-size: 13px;
 }
 #watch-status {
-  font-size: 14px;
+  font-size: 13.5px;
   padding: 12px 0;
   margin: 0;
-  color: #435eba;
+  color: var(--ink-secondary);
 }
 .folder {
   margin-top: 8px;
@@ -206,7 +245,7 @@ body {
 .folder a,
 .folder button {
   font-size: 13px;
-  color: #4e609d;
+  color: var(--ink-secondary);
 }
 .folder a {
   text-decoration: none;
@@ -216,37 +255,43 @@ body {
 }
 .watch-filter button[data-filter] {
   background: transparent;
-  color: #515c74;
+  color: var(--ink-secondary);
   font-size: 13px;
-  padding: 6px 10px;
+  padding: 5px 10px;
 }
-.watch-filter button[aria-pressed='true'] {
-  background: var(--soft);
-  color: var(--blue);
+.watch-filter button[data-filter]:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: transparent;
+}
+.watch-filter button[aria-pressed='true'],
+.watch-filter button[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--subtle);
+  color: var(--ink);
+  border-color: transparent;
 }
 .watch-filter {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--edge);
 }
 .watch-row {
-  padding: 14px 0 18px;
+  padding: 14px 0 16px;
   border-bottom: 1px solid var(--edge);
 }
 .watch-row.recent h3 {
-  color: #183cba;
+  color: var(--ink);
 }
 .watch-row .row {
   gap: 5px;
 }
 .watch-row h3 {
-  margin: 4px 0 9px;
+  margin: 4px 0 8px;
 }
 .watch-content > small {
   display: block;
   margin-top: 12px;
 }
 .watch-row p {
-  font-size: 14px;
+  font-size: 13.5px;
   margin: 0 0 3px;
 }
 .match > div {
@@ -254,10 +299,11 @@ body {
   min-width: min(100%, 300px);
 }
 #clip-import {
-  padding: 16px;
+  padding: 14px;
   background: var(--paper);
+  border: 1px solid var(--edge);
   margin-top: 15px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
 }
 #clip-import label {
   display: block;
@@ -265,7 +311,7 @@ body {
 #clip-import input,
 .player input {
   display: block;
-  background: white;
+  background: var(--surface);
   width: 100%;
   margin: 5px 0 10px;
 }
@@ -276,8 +322,8 @@ body {
   width: 100%;
   max-height: 40vh;
   display: block;
-  background: black;
-  border-radius: 10px;
+  background: #12141a;
+  border-radius: var(--radius-sm);
   margin-bottom: 9px;
 }
 .player small {
@@ -294,7 +340,7 @@ body {
 .row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .row > :last-child {
@@ -303,12 +349,12 @@ body {
 #watch .dialog-head,
 #audit .dialog-head,
 #audit .dialog-foot {
-  padding: 16px 24px;
+  padding: 14px 20px;
 }
 #watch input,
 #audit input,
 #origin input {
-  font-size: 14px;
+  font-size: 13.5px;
 }
 #watch .link,
 #audit .link,
@@ -317,32 +363,43 @@ body {
 }
 #watch .alt,
 #audit .alt {
-  background: var(--soft);
-  color: var(--blue);
+  background: var(--paper);
+  color: var(--ink);
 }
 #watch button:not(.alt, .link, .icon-close, [data-filter]),
 #audit #attach {
-  background: var(--blue);
-  color: white;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+  font-weight: 600;
+}
+#watch button:not(.alt, .link, .icon-close, [data-filter]):hover:not(:disabled),
+#audit #attach:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 #watch .watch-filter button[data-filter] {
   background: transparent;
 }
 #watch .watch-filter button[aria-pressed='true'] {
-  background: var(--soft);
+  background: var(--subtle);
 }
 #origin {
-  padding: 22px;
+  padding: 20px;
 }
 #origin blockquote {
   background: var(--paper);
-  padding: 14px;
-  margin: 12px 0;
+  border: 1px solid var(--edge);
+  border-left: 2px solid var(--edge-strong);
+  padding: 10px 12px;
+  margin: 10px 0;
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  font-size: 13px;
 }
 @media (max-width: 760px) {
   .watch-content,
   .audit-layout {
-    padding: 15px;
+    padding: 14px;
   }
   .audit-layout {
     display: block;

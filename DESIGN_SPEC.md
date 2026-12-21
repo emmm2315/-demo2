@@ -2,7 +2,8 @@
 
 > **设计定位**：**Editorial Studio & Broadcast Booth**（编辑部审校台 × 暗色专业导播间）
 > **参考气质**：Linear、Descript、Raycast、学术同行评议审稿单（Academic Peer-Review Sheet）
-> **配套高保真交互原型**：`d:\软创demo\预览\答练-新版设计稿.html`（支持 `?screen=import|home|prep|booth|review` 切换各核心界面）
+> **配套高保真交互原型**：`design/v2-design-preview.html`（支持 `?screen=import|home|prep|booth|review` 切换各核心界面；`?clean=1` 隐藏切换器）
+> **落地状态**（2026-12-22）：本规范已在分支 `v2-redesign-tts` 全部实现。实现时与本文的差异：原型里的示例文案只是示意，界面沿用产品原有的真实文案；复盘页由 `.cinema-stage`（双监看器 + 时间轴）与 `.review-inspector`（目录 + 审校）两段组成，`#replay` 保留在前者上；神经语音在 `edge-tts` 不可用时自动退回浏览器语音，再退回仅显示文字。
 
 ---
 

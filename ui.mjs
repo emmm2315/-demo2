@@ -78,6 +78,13 @@ export function download(name, content) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000)
 }
 export const actions = {}
+// Browser-level failures arrive in English; name them the way the rest of the UI does.
+export const reason = (err, fallback = '操作失败，请重新尝试。') =>
+  err?.name === 'TimeoutError' || /timeout/i.test(err?.message || '')
+    ? '本机服务响应超时，请稍后重试。'
+    : /failed to fetch|networkerror|load failed|network request failed/i.test(err?.message || '')
+      ? '无法连接本机服务，请确认它仍在运行。'
+      : err?.message || fallback
 export function closeModal() {
   if ($('panel').open) $('panel').close()
 }
@@ -124,8 +131,8 @@ document.addEventListener('click', async (e) => {
   try {
     await fn(el.dataset.key, el)
   } catch (err) {
-    if ($('panel').open && $('modal-error')) $('modal-error').textContent = err.message
-    else toast(err.message || '操作失败，请重新尝试。')
+    if ($('panel').open && $('modal-error')) $('modal-error').textContent = reason(err)
+    else toast(reason(err))
   } finally {
     delete el.dataset.pending
   }

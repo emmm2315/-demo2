@@ -1,4 +1,18 @@
-import { $, actions, btn, ib, icon, esc, clock, opt, modal, closeModal, slide, toast } from './ui.mjs'
+import {
+  $,
+  actions,
+  btn,
+  ib,
+  icon,
+  esc,
+  clock,
+  opt,
+  modal,
+  closeModal,
+  slide,
+  toast,
+  reason,
+} from './ui.mjs'
 import { uid, put, get, studio, sendRecording, materialText, replayBlob } from './library.mjs'
 import { audit } from './audit.mjs'
 import { Recorder, Microphone, tracksOff } from './capture.mjs'
@@ -21,6 +35,14 @@ function mmss(millis) {
 }
 const available = (id) => $(id)?.value
 const isRecording = (s) => s.settings.mode !== 'text'
+// Mirrors TTS_VOICES in server.py; used when /capabilities does not list voices.
+const DEFAULT_VOICES = [
+  { id: 'yunyang', label: '沉稳男声（云扬）' },
+  { id: 'yunjian', label: '严肃专家（云健）' },
+  { id: 'xiaoxiao', label: '清晰女声（晓晓）' },
+]
+const WAVE_BARS = 28
+const WAVE_COLOR = '#3B82F6'
 let active = null
 export function inSession() {
   return !!active
@@ -67,6 +89,7 @@ export function preview({
     names: [],
     mode: 'video',
     tts: true,
+    voice: 'yunyang',
     asr: capabilities.asr,
     vision: capabilities.vision,
     ...structuredClone(project.preferences),
@@ -74,6 +97,14 @@ export function preview({
   }
   settings.asr = !!(settings.asr && capabilities.asr)
   settings.vision = !!(settings.vision && capabilities.vision)
+  const voices =
+    Array.isArray(capabilities.voices) && capabilities.voices.length
+      ? capabilities.voices
+      : DEFAULT_VOICES
+  const ttsReady = capabilities.tts !== false
+  const ttsProvider =
+    capabilities.tts_provider === 'openai' ? '服务端配置的语音接口' : '微软在线语音服务'
+  if (!voices.some((v) => v.id === settings.voice)) settings.voice = 'yunyang'
   let s,
     recorder,
     stream,
@@ -89,15 +120,72 @@ export function preview({
   let voice = true,
     lastError = '',
     retryAction = null,
+    retryKind = '',
+    skipAction = null,
     transcripts = [],
     lock = false,
     deviceSeq = 0
   let processingAudio = null
   let lastUrl = ''
+  // Neural speech: one AudioContext graph and one element are reused for every question.
+  let neural = null,
+    tts = null,
+    ttsStatus = ''
   function releasePreview() {
     $('previous-take')?.pause()
     if (lastUrl) URL.revokeObjectURL(lastUrl)
     lastUrl = ''
+  }
+  function setTtsState(text) {
+    ttsStatus = text
+    if ($('tts-state')) $('tts-state').textContent = text
+  }
+  // Stops neural audio, the in-flight /tts request, the animation frame and browser speech.
+  function stopTtsPlayback() {
+    if (tts) {
+      cancelAnimationFrame(tts.raf)
+      tts.abort?.abort()
+      tts = null
+    }
+    window.speechSynthesis?.cancel()
+    if (neural) {
+      for (const el of [neural.audio, neural.solo])
+        if (el) {
+          el.onended = el.onerror = null
+          el.pause()
+        }
+      if (neural.url) URL.revokeObjectURL(neural.url)
+      neural.url = ''
+    }
+    setTtsState('')
+  }
+  function drawWave(levels) {
+    const canvas = $('tts-wave')
+    if (!canvas) return
+    const g = canvas.getContext('2d')
+    const ratio = Math.min(2, window.devicePixelRatio || 1)
+    const w = (canvas.width = Math.max(160, Math.round(canvas.clientWidth * ratio) || 320))
+    const h = (canvas.height = Math.round(40 * ratio))
+    const gap = 3 * ratio,
+      radius = 2 * ratio
+    const bw = (w - gap * (WAVE_BARS - 1)) / WAVE_BARS
+    g.clearRect(0, 0, w, h)
+    g.fillStyle = WAVE_COLOR
+    for (let i = 0; i < WAVE_BARS; i++) {
+      let value = 0
+      if (levels?.length) {
+        // Speech energy sits in the lowest bins; spread them across the whole bar row.
+        const bin = 1 + Math.floor(Math.pow((i + 0.5) / WAVE_BARS, 3) * (levels.length - 2))
+        value = Math.min(1, (levels[bin] / 255) * 1.25)
+      }
+      const bh = Math.max(3 * ratio, Math.round(value * h))
+      const x = i * (bw + gap),
+        y = (h - bh) / 2
+      g.beginPath()
+      if (g.roundRect) g.roundRect(x, y, bw, bh, radius)
+      else g.rect(x, y, bw, bh)
+      g.fill()
+    }
   }
   async function showPrevious() {
     const el = $('prior-media')
@@ -137,7 +225,7 @@ export function preview({
   const recordLabel = () =>
     settings.mode === 'video' ? '摄像头与麦克风' : settings.mode === 'audio' ? '仅麦克风' : '文字练习'
   const leaving = () => {
-    window.speechSynthesis?.cancel()
+    stopTtsPlayback()
     clearInterval(interval)
     window.removeEventListener('keydown', keyboard)
     window.removeEventListener('beforeunload', preventExit)
@@ -153,6 +241,8 @@ export function preview({
     voiceTicket++
     mic?.close()
     tracksOff(stream)
+    neural?.ctx?.close().catch(() => {})
+    neural = null
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
     stage.hidden = true
     set('')
@@ -168,6 +258,7 @@ export function preview({
   }
   function interrupt() {
     if (phase !== 'preview' && s && !s.confirmed) {
+      readTyped()
       s.partial = true
       s.interrupted = true
       s.duration = recorder.now()
@@ -236,10 +327,12 @@ export function preview({
       <label>同场人数<select id="people">${[1, 2, 3, 4, 5, 6, 7, 8].map((i) => opt(i, i === 1 ? '单人' : i + ' 人 · 共用设备', settings.people)).join('')}</select></label>
       <div id="members"></div>
       <div class="line between"><b>${connection ? 'AI 评委 · ' + (connection.kind === 'codex' ? 'Codex' : '兼容 API') : '本地规则评委'}</b>${btn('lobby-model', '切换', 'link')}</div>
-      ${target?.mode === 'chapter' ? '' : `<label class="tick"><input type="checkbox" id="read-q" ${settings.tts ? 'checked' : ''}>播报问题，建议佩戴耳机</label>`}
+      ${target?.mode === 'chapter' ? '' : `<label class="tick"><input type="checkbox" id="read-q" ${settings.tts ? 'checked' : ''}>播报问题，建议佩戴耳机</label>${ttsReady ? `<label>评委音色<select id="judge-voice" ${settings.tts ? '' : 'disabled'}>${voices
+        .map((v) => opt(v.id, v.label, settings.voice))
+        .join('')}</select></label>` : ''}`}
       ${settings.mode !== 'text' ? `<label class="tick"><input type="checkbox" id="transcribe" ${settings.asr ? 'checked' : ''} ${!capabilities.asr ? 'disabled' : ''}>本机转录${capabilities.asr ? '，汇报结束及每次回答后处理' : '不可用，可用文字补充或先安装语音模型'}</label>` : ''}
       ${settings.mode === 'video' ? `<label class="tick"><input type="checkbox" id="screening" ${settings.vision ? 'checked' : ''} ${!capabilities.vision ? 'disabled' : ''}>结束后本机检查画面${capabilities.vision ? '' : '（未安装）'}</label>` : ''}
-      <div class="consent"><small>${settings.mode === 'text' ? '本场仅保存文字、页码与时间。' : '采集' + recordLabel() + '、页码与时间，分片保存在此浏览器及本机服务，手动删除前保留。'} 可在答辩记录中删除。${connection ? '会将材料、转写和必要的统计发送给所选模型，不发送录制文件。' : '本地规则不向模型发送材料。'}</small>
+      <div class="consent"><small>${settings.mode === 'text' ? '本场仅保存文字、页码与时间。' : '采集' + recordLabel() + '、页码与时间，分片保存在此浏览器及本机服务，手动删除前保留。'} 可在答辩记录中删除。${connection ? '会将材料、转写和必要的统计发送给所选模型，不发送录制文件。' : '本地规则不向模型发送材料。'}${ttsReady && target?.mode !== 'chapter' ? `<span id="tts-note" ${settings.tts ? '' : 'hidden'}>播报题目时，题目文字会发送到${ttsProvider}用于合成语音。</span>` : ''}</small>
       <label class="tick"><input type="checkbox" id="consent"><span id="consent-label"></span></label></div>
       <button id="begin-take" class="primary wide" data-op="begin" disabled>${icon('play')}${settings.mode === 'text' ? '开始文字练习' : '开始录制'}</button>
       <small id="ready-label"></small>
@@ -281,6 +374,12 @@ export function preview({
     }
     $('consent').onchange = readiness
     $('transcribe')?.addEventListener('change', readiness)
+    if ($('read-q') && $('judge-voice'))
+      $('read-q').onchange = (e) => {
+        settings.tts = e.target.checked
+        $('judge-voice').disabled = !settings.tts
+        if ($('tts-note')) $('tts-note').hidden = !settings.tts
+      }
     if (stream?.active) showPreview()
     readiness()
   }
@@ -290,6 +389,7 @@ export function preview({
     if ($('transcribe')) settings.asr = $('transcribe').checked
     if ($('screening')) settings.vision = $('screening').checked
     if ($('read-q')) settings.tts = $('read-q').checked
+    if ($('judge-voice')) settings.voice = $('judge-voice').value
   }
   function readiness() {
     if (!$('begin-take')) return
@@ -438,7 +538,7 @@ export function preview({
     }
   }
   function controls() {
-    return `<div class="pager">${s.qaAt != null ? ib('magnify', '放大或还原主讲材料', 'crop') : ''}${ib('prev', '上一页', 'left', '', pg === 0 ? 'disabled' : '')}
+    return `<div class="pager">${ib('prev', '上一页', 'left', '', pg === 0 ? 'disabled' : '')}
     <label class="goto"><select id="page-select" aria-label="跳到第几页">${deck.pages.map((p, i) => opt(i, '第 ' + (i + 1) + ' 页', pg)).join('')}</select><span>/ ${deck.pages.length}</span></label>
     ${ib('next', '下一页', 'right', '', pg >= deck.pages.length - 1 ? 'disabled' : '')}</div>`
   }
@@ -480,10 +580,10 @@ export function preview({
     persist().catch(problem)
   }
   function problem(reason) {
+    stopTtsPlayback()
     if (ending || !s || phase === 'interrupted' || phase === 'preview') return
     request++
     voiceTicket++
-    window.speechSynthesis?.cancel()
     readTyped()
     phase = 'interrupted'
     s.partial = true
@@ -507,6 +607,9 @@ export function preview({
     $('time-left').textContent = (left < 0 ? '超时 +' : '') + mmss(Math.abs(left))
     $('time-left').classList.toggle('late', left < 0)
     $('elapsed').textContent = clock(now)
+    if ($('answer-elapsed'))
+      $('answer-elapsed').textContent =
+        phase === 'answer' && current?.answerAt != null ? '本题已作答 ' + clock(now - current.answerAt) : ''
     if (s.qaAt != null && left <= 0 && $('time-note'))
       $('time-note').textContent = '问答时间已到，本题可以继续答完。'
   }
@@ -539,34 +642,34 @@ export function preview({
     <textarea id="manual-answer" maxlength="12000" rows="2" aria-label="本段发言" placeholder="${talking ? '输入当前页讲述内容，翻页自动保存' : '输入本轮回答，可由队友补充'}"></textarea>
     ${settings.people > 1 ? btn('add-speech', '记录这段发言', 'glass') : ''}</div>`
       : ''
+    const badge = (text, cls = '') => `<span class="judge-tag ${cls}">${esc(text)}</span>`
+    const judge = qVisible
+      ? `<div class="judge-stage">
+      <div class="judge-head"><div class="line">${badge(`Q${mainCount}${current.depth ? ' · 追问 ' + current.depth : ''}`)}${current.item?.tag ? badge(current.item.tag) : ''}${badge(asking ? '正在播报提问' : '正在听取回答', 'state')}</div>
+      ${ttsReady ? `<select id="live-voice" aria-label="评委音色">${voices.map((v) => opt(v.id, v.label, settings.voice)).join('')}</select>` : ''}</div>
+      ${ttsReady ? `<div class="waveform-box"><div class="waveform-meta"><span>NEURAL TTS AUDIO</span><span id="tts-state">${esc(ttsStatus)}</span></div><canvas id="tts-wave" aria-hidden="true"></canvas></div>` : ''}
+      <div class="question-copy"><small class="kicker">${label}　·　${esc(current.by || '评委提问')}</small><h1 id="question">${esc(current.q)}</h1>
+      <p>主讲材料保持联动，可翻页定位数据图表辅助作答。</p></div>
+      <div class="judge-foot"><div class="line">${btn('reread', icon('sound') + '重播提问语音', 'glass', '', 'id="reread"')}${asking ? btn('listen-answer', '直接作答', 'glass') : ''}</div><small id="answer-elapsed"></small></div>
+    </div>`
+      : `<div class="judge-stage"><div class="procedural">${loading ? '<div class="loading-ring"></div>' : ''}
+      <h2>${esc(lastError || title)}</h2>
+      <p>${broken ? '请确认是否结束本场，已保存的部分可以回放。' : phase === 'ready-to-end' ? '本场仍在计时。确认结束后才会开始分析。' : phase === 'error' ? (retryKind === 'transcribe' ? '本段转写没有完成。可重试；或跳过并改为文字作答，本场后续不再转录，复盘里仍可手动校对。' : '暂时取不到评委的下一问。可重试，或改用本地规则继续本场。') : '正在处理本段发言。'}</p>
+      <div class="line">${phase === 'error' ? btn('retry-live', '重试', 'primary') + (retryKind === 'transcribe' ? btn('skip-transcribe', '跳过并继续', 'glass') : connection ? btn('local-live', '改用本地规则继续', 'glass') : '') : ''}
+      ${broken || phase === 'ready-to-end' ? btn('end-defense', '确认结束答辩', 'primary') : ''}</div>
+      </div></div>`
     set(`<div class="onair">
     <div class="live-top">
-      <div class="line"><span class="record-state ${broken ? 'stopped' : isRecording(s) ? 'recording' : ''}">${broken ? '已中断' : isRecording(s) ? (settings.mode === 'audio' ? '正在录音' : '正在录制') : '文字练习 · 未录制'}　<span id="elapsed"></span></span>
+      <div class="line live-left"><span class="record-state ${broken ? 'stopped' : isRecording(s) ? 'recording' : ''}">${broken ? '已中断' : isRecording(s) ? (settings.mode === 'audio' ? '正在录音' : '正在录制') : '文字练习 · 未录制'}<span id="elapsed"></span></span>
       <span class="live-meta">${info()}</span></div>
-      <div class="line"><small id="conn-flag"></small>${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
+      <div class="live-clock"><span>${title}</span><strong id="time-left"></strong><small id="time-note">${qa ? '问答' : '汇报'}剩余时间</small></div>
+      <div class="line live-right"><small id="conn-flag"></small>${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
     </div>
-    <div class="live-clock"><span>${title}</span><strong id="time-left"></strong><small id="time-note">${qa ? '问答' : '汇报'}剩余时间</small></div>
     <div class="scene ${talking ? 'scene-talk' : 'scene-qa'} ${!talking && s.zoom ? 'magnified' : ''}">
-     ${
-       talking
-         ? ''
-         : `<div class="judge-stage">
-       ${
-         qVisible
-           ? `<div class="judge-portrait ${asking ? 'speaking' : ''}"><img src="judge.png" alt="AI 评委"><span>${asking ? '正在提问' : '正在听取回答'}</span></div>
-       <div class="question-copy"><small>${label}</small><h1 id="question">${esc(current.q)}</h1><div class="line">${btn('reread', icon('sound') + '再听一遍', 'glass', '', 'id="reread"')}${asking ? btn('listen-answer', '开始回答', 'glass') : ''}</div></div>`
-           : `<div class="procedural">${loading ? '<div class="loading-ring"></div>' : ''}
-       <h2>${esc(lastError || title)}</h2>
-       <p>${broken ? '请确认是否结束本场，已保存的部分可以回放。' : phase === 'ready-to-end' ? '本场仍在计时。确认结束后才会开始分析。' : phase === 'error' ? '可重试，或在保留本场记录后结束。' : '正在处理本段发言。'}</p>
-       ${phase === 'error' ? btn('retry-live', '重试', 'primary') + btn('local-live', '改用本地规则继续', 'glass') : ''}
-       ${broken || phase === 'ready-to-end' ? btn('end-defense', '确认结束答辩', 'primary') : ''}
-       </div>`
-       }
-     </div>`
-     }
-     <div class="stage-material"><div id="material-area">${slide(deck, pg)}</div>
-      <div id="pager-wrap">${controls()}</div></div>
-     ${video ? `<video id="self" muted autoplay playsinline ${s.hideSelf ? 'hidden' : ''}></video>` : ''}
+     ${talking ? '' : judge}
+     <div class="stage-material">${talking ? '' : `<div class="stage-head"><small>LIVE EVIDENCE DECK · 方向键翻页举证</small>${btn('magnify', icon('crop') + (s.zoom ? '还原材料' : '放大材料'), 'glass')}</div>`}
+      <div id="material-area">${slide(deck, pg)}</div>
+      <div class="stage-foot">${video ? `<video id="self" muted autoplay playsinline ${s.hideSelf ? 'hidden' : ''}></video>` : ''}<div id="pager-wrap">${controls()}</div></div></div>
     </div>
     ${entry}
     <div class="live-bottom">
@@ -577,12 +680,20 @@ export function preview({
        ${talking ? btn('demo-mark', '标记演示开始', 'glass', '', 'id="demo-mark"') : ''}
       </div>
       <div class="line">
-       ${talking ? btn(target?.mode === 'chapter' ? 'end-defense' : 'end-talk', target?.mode === 'chapter' ? '结束重讲' : '结束汇报，进入问答　→', 'primary', '', 'id="end-talk"') : ''}
-       ${answering ? btn('skip', '暂不回答', 'glass') + btn('reply', '回答完毕　→', 'primary', '', 'id="reply"') : ''}
+       ${talking ? btn(target?.mode === 'chapter' ? 'end-defense' : 'end-talk', target?.mode === 'chapter' ? '结束重讲' : '结束汇报，进入问答', 'primary', '', 'id="end-talk"') : ''}
+       ${answering ? btn('skip', '暂不回答', 'glass') + btn('reply', '回答完毕', 'primary', '', 'id="reply"') : ''}
       </div>
     </div></div>`)
     if ($('self')) $('self').srcObject = stream
     bindPages()
+    if ($('live-voice'))
+      $('live-voice').onchange = async (e) => {
+        settings.voice = e.target.value
+        const latest = await get('projects', project.id)
+        if (latest)
+          await put('projects', { ...latest, preferences: { ...latest.preferences, voice: settings.voice } })
+      }
+    if ($('tts-wave')) drawWave(null)
     if ($('speaker'))
       $('speaker').onchange = (e) => {
         readTyped()
@@ -700,11 +811,16 @@ export function preview({
     lastError = text
     drawLive()
   }
-  function needRetry(err, action) {
+  // kind picks the recovery the booth offers: a failed transcript can be skipped, a failed judge can go local.
+  function needRetry(err, action, kind = 'judge', skip = null) {
     if (ending || phase === 'interrupted') return
     retryAction = action
+    retryKind = kind
+    skipAction = skip
     phase = 'error'
-    lastError = err.message || '暂时无法连接评委。'
+    lastError =
+      reason(err, '') ||
+      (kind === 'transcribe' ? '本段转写没有完成。' : '暂时无法连接评委。')
     drawLive()
   }
   function completeQA() {
@@ -783,29 +899,123 @@ export function preview({
   }
   function readyAnswer() {
     voiceTicket++
-    window.speechSynthesis?.cancel()
+    stopTtsPlayback()
     phase = 'answer'
     current.answerAt ??= stamp()
     recorder.beginAudio()
     drawLive()
   }
-  function speak(force = false) {
-    const ticket = ++voiceTicket
-    window.speechSynthesis?.cancel()
-    if ((!force && !voice) || !window.speechSynthesis || !window.SpeechSynthesisUtterance)
-      return readyAnswer()
-    phase = 'asking'
-    drawLive()
+  function envelope(bins, started) {
+    const t = performance.now() - started
+    for (let i = 0; i < bins.length; i++)
+      bins[i] = 60 + 170 * Math.abs(Math.sin(t / 140 + i * 0.8)) * (0.6 + 0.4 * Math.sin(t / 650 + 1))
+    return bins
+  }
+  async function playNeural(blob, ticket, live) {
+    neural ??= {}
+    let analyser = null
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext
+      if (Ctx) {
+        neural.ctx ??= new Ctx()
+        await Promise.race([neural.ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 900))])
+        if (!live()) return
+        if (neural.ctx.state === 'running') {
+          neural.audio ??= new Audio()
+          if (!neural.analyser) {
+            neural.analyser = neural.ctx.createAnalyser()
+            neural.analyser.fftSize = 64
+            neural.analyser.smoothingTimeConstant = 0.78
+            neural.ctx.createMediaElementSource(neural.audio).connect(neural.analyser)
+            neural.analyser.connect(neural.ctx.destination)
+          }
+          analyser = neural.analyser
+        }
+      }
+    } catch {}
+    // An element wired into a suspended context stays silent, so play it on its own instead.
+    const audio = analyser ? neural.audio : (neural.solo ??= new Audio())
+    neural.url = URL.createObjectURL(blob)
+    setTtsState('语音播报中')
+    const bins = new Uint8Array(analyser ? analyser.frequencyBinCount : 32)
+    const started = performance.now()
+    audio.onended = audio.onerror = () => {
+      if (live()) readyAnswer()
+    }
+    audio.src = neural.url
+    try {
+      await audio.play()
+    } catch (err) {
+      audio.onended = audio.onerror = null
+      throw err
+    }
+    if (!live()) return
+    const loop = () => {
+      if (!live()) return
+      if (analyser) analyser.getByteFrequencyData(bins)
+      else envelope(bins, started)
+      drawWave(bins)
+      tts.raf = requestAnimationFrame(loop)
+    }
+    loop()
+    setTimeout(() => live() && readyAnswer(), 30000)
+  }
+  function speakLocal(ticket, live) {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return readyAnswer()
+    setTtsState('浏览器语音播报中')
+    tts = { raf: 0 }
     const u = new SpeechSynthesisUtterance(current.q)
     u.lang = 'zh-CN'
     u.rate = 1
     const finish = () => {
-      if (ticket === voiceTicket && !ending && phase === 'asking') readyAnswer()
+      if (!live()) return
+      window.speechSynthesis.cancel()
+      readyAnswer()
     }
     u.onend = finish
     u.onerror = finish
     window.speechSynthesis.speak(u)
+    const bins = new Uint8Array(32)
+    const started = performance.now()
+    const loop = () => {
+      if (!live()) return
+      drawWave(envelope(bins, started))
+      tts.raf = requestAnimationFrame(loop)
+    }
+    loop()
     setTimeout(finish, Math.max(15000, current.q.length * 600))
+  }
+  // Reads the question: neural speech from POST /tts, then browser speech, then no speech at all.
+  async function speak(force = false) {
+    const ticket = ++voiceTicket
+    stopTtsPlayback()
+    if (ending) return
+    if (!force && !voice) return readyAnswer()
+    phase = 'asking'
+    drawLive()
+    const text = String(current.q || '').trim()
+    const live = () => ticket === voiceTicket && !ending && phase === 'asking'
+    if (ttsReady && text) {
+      tts = { abort: new AbortController(), raf: 0 }
+      setTtsState('正在合成…')
+      try {
+        const resp = await fetch('/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: text.slice(0, 600), voice: settings.voice || 'yunyang', rate: '-4%' }),
+          signal: tts.abort.signal,
+        })
+        if (!resp.ok) throw Error('tts ' + resp.status)
+        const blob = await resp.blob()
+        if (!live()) return
+        await playNeural(blob, ticket, live)
+        return
+      } catch {
+        if (!live()) return
+        stopTtsPlayback()
+      }
+    }
+    if (live()) speakLocal(ticket, live)
   }
   async function endTurn(skip = false) {
     if (responding || ending || !['talk', 'answer'].includes(phase)) return
@@ -874,10 +1084,25 @@ export function preview({
         await advance()
       } catch (err) {
         if (id === request)
-          needRetry(err, async () => {
-            transition('重试转录中')
-            await work()
-          })
+          needRetry(
+            err,
+            async () => {
+              transition('重试转录中')
+              await work()
+            },
+            'transcribe',
+            async () => {
+              // Skipping turns transcription off for the rest of this take; answers continue as typed text.
+              settings.asr = false
+              s.settings.asr = false
+              s.asrIncomplete = true
+              s.showInput = true
+              batch.length = 0
+              transcripts = []
+              transition('跳过转写，继续问答')
+              await work()
+            },
+          )
       } finally {
         responding = false
       }
@@ -886,6 +1111,9 @@ export function preview({
   }
   async function endDefense() {
     if (ending || !s || s.confirmed || $('panel').open) return
+    // The question stops reading aloud the moment the end dialog opens.
+    if (phase === 'asking') readyAnswer()
+    else stopTtsPlayback()
     const was = phase
     modal(
       '确认结束本场？',
@@ -1032,6 +1260,7 @@ export function preview({
     },
     fullscreen: () => (document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen()),
     'retry-live': () => retryAction?.(),
+    'skip-transcribe': () => skipAction?.(),
     'local-live': async () => {
       connection = null
       s.judge = '已切换到本地规则'

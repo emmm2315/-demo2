@@ -72,6 +72,13 @@ def tts_ready():
         return False
 
 
+def tts_provider():
+    """Told to the page so the consent text can name who receives the question text."""
+    if (os.getenv("TTS_API_KEY") or "").strip() and (os.getenv("TTS_URL") or "").strip():
+        return "openai"
+    return "edge"
+
+
 def parse_tts_request(payload):
     if not isinstance(payload, dict):
         raise ValueError("invalid tts payload")
@@ -374,6 +381,7 @@ class Handler(BaseHTTPRequestHandler):
                     "asr": asr_ready(),
                     "vision": booth.has_vision(),
                     "tts": tts_ready(),
+                    "tts_provider": tts_provider(),
                     "voices": TTS_VOICES,
                 }
             )
@@ -387,14 +395,12 @@ class Handler(BaseHTTPRequestHandler):
             "/review.mjs",
             "/ui.mjs",
             "/pcm.js",
-            "/judge.png",
             "/studio.css",
             "/evidence.mjs",
             "/audit.mjs",
             "/audit-ui.mjs",
             "/watch.mjs",
             "/watch-ui.mjs",
-            "/studio.png",
             "/style.css",
         ):
             return self.send_error(404)
@@ -407,7 +413,6 @@ class Handler(BaseHTTPRequestHandler):
                 ".css": "text/css",
                 ".js": "text/javascript",
                 ".mjs": "text/javascript",
-                ".png": "image/png",
             }[path.suffix],
         )
         self.send_header("Cache-Control", "no-store")

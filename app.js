@@ -14,6 +14,7 @@ import {
   toast,
   modal,
   closeModal,
+  reason,
 } from './ui.mjs'
 import {
   list,
@@ -160,7 +161,7 @@ function go(which, part) {
 function header() {
   $('navigation').innerHTML = project ? navBtns() : ''
   $('account').innerHTML = project
-    ? `<button type="button" class="status-button" data-op="model" title="配置训练模型">${icon('settings')}${connectionName()}</button>
+    ? `<button type="button" class="status-button" data-op="model" title="配置评委模型">评委 · ${connectionName()}</button>
    <select id="project-picker" aria-label="切换项目">${projects.map((p) => opt(p.id, p.title, project.id)).join('')}<option value="__new">＋ 新建项目</option></select>`
     : btn('help', '使用说明', 'link')
   if ($('project-picker'))
@@ -193,7 +194,7 @@ function render(reset = true) {
 function newProject() {
   main.innerHTML = `<div class="first">
  <div class="new-project"><div class="new-head">
- ${project ? btn('nav', icon('back') + '返回项目', 'link', 'home') : '<small class="kicker">项目答辩陪练</small>'}
+ ${project ? btn('nav', icon('back') + '返回项目', 'link', 'home') : '<small class="kicker">New defense workspace · 新建立项</small>'}
  <h1>先添加你的项目材料</h1>
  <p>上传一次，之后可以直接答辩，也可以分步准备。</p></div>
  <div class="switch">${btn('entry', '上传文件', entryMode === 'file' ? 'selected' : '', 'file')}${btn('entry', '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text')}</div>
@@ -210,9 +211,18 @@ function newProject() {
    .map((x) => opt(x, x))
    .join('')}</select></label></div>
  <div role="status" id="import-status"></div>
- <button class="primary wide" data-op="create" id="create">创建项目　→</button>
- <small class="under">先在本机解析，创建后再选择是否接入模型。</small></div>
- <aside class="poster"><img src="studio.png" alt=""><div><h2>把一次答辩完整练下来</h2><p>连续汇报，现场问答，结束后回到关键片段重练。</p></div></aside>
+ <div class="create-row"><small class="under">先在本机解析，创建后再选择是否接入模型。</small><button class="primary wide" data-op="create" id="create">创建项目</button></div></div>
+ <aside class="studio-brief"><div><small class="kicker">Rehearsal protocol · 演练规程</small>
+  <h2>把一次答辩完整练下来，留下可回看的证据链</h2>
+  <ol class="spec-list">${[
+    ['原文快照与口径比对', '材料按版本留存，数字和结论能回到原文核对。'],
+    ['全屏导播计时汇报', '汇报时只显示主讲材料和时间，结束后才进入问答。'],
+    ['语音评委逐题追问', '答完一题，评委再决定是否追问，每题最多两层。'],
+    ['回放定位与片段重练', '回到具体片段校对、标记，再单章重讲或单题重答。'],
+  ]
+    .map(([a, b], i) => `<li><span>0${i + 1}</span><div><b>${a}</b><small>${b}</small></div></li>`)
+    .join('')}</ol></div>
+  <div class="spec-note"><b><span>本地优先</span><span>LOCAL-FIRST</span></b>源文件与音视频分片只保存在当前浏览器与本机服务目录。接入外部模型时，才发送必要的材料摘录、转写和统计，不发送录制文件。</div></aside>
  </div>`
   function state() {
     $('create').disabled = entryMode === 'file' ? !pendingFiles.length : materialSize(draft) < 10
@@ -254,7 +264,7 @@ $('file').onchange = async (e) => {
     }
 }
 function selectFiles(files) {
-  if (updating) return
+  if (updating) return toast('正在解析上一批材料，请稍后再选择文件。')
   if (files.length > 8 || files.some((f) => f.size > 15000000))
     return toast('一次最多 8 份，单份不能超过 15 MB。')
   const name = $('project-name').value,
@@ -265,7 +275,8 @@ function selectFiles(files) {
   $('contest').value = contest
 }
 async function importFiles(files, create = null) {
-  if (updating || !files.length) return
+  if (!files.length) return
+  if (updating) return toast('正在解析上一批材料，请稍后再选择文件。')
   if (files.length > 8) throw Error('请分批补充材料，每次最多 8 份。')
   updating = true
   const target = create || project
@@ -453,16 +464,16 @@ function home() {
  <div class="line home-actions">${btn('nav', icon('book') + '分步准备', 'soft', 'prep')}${primaryAction()}</div></div>
  ${materialNotes()}
  <div class="overview">
-  <article class="active-file"><div class="between line"><h2>本次主讲材料</h2>${btn('pick-deck', '切换版本', 'link')}</div>
+  <article class="active-file"><div class="between line"><h2>本次主讲材料 ${tag('V' + v.number, 'ink')}</h2>${btn('pick-deck', '切换版本', 'link')}</div>
    <button id="deck-preview" class="paper" data-op="preview-doc" data-key="${deck.id}" aria-label="预览主讲材料">
      ${slide(deck, 0)}<span class="zoom">${icon('crop')}预览</span>
    </button>
    <div class="line between details-row"><div class="grow"><b>${esc(deck.name)}</b>
     <small>V${v.number}　·　${deck.pages.length} ${deck.render === 'text' ? '段 · 文字版' : '页'}　·　${date(deck.created)} 上传</small></div>
-     ${btn('more-files', icon('add') + '补充材料', 'soft')}</div>
+    ${btn('more-files', icon('add') + '补充材料', 'soft')}</div>
   </article>
   <div class="overview-side">
-   <article class="next-steps"><small>正式答辩</small><h2>从完整汇报开始</h2>
+   <article class="next-steps"><small class="kicker">Standard session · 正式演练流程</small><h2>完整汇报 + 评委提问</h2>
      <p>按自己的节奏讲完，再由一位评委提问。整场结束后才显示反馈。</p>
      <div class="route">
        ${[
@@ -471,7 +482,7 @@ function home() {
          ['评委问答', '答完一题，再决定是否追问'],
          ['回放与重练', '从具体片段开始改进'],
        ]
-         .map(([a, b], i) => `<div><span>${i + 1}</span><div><b>${a}</b><small>${b}</small></div></div>`)
+         .map(([a, b], i) => `<div><span>STEP 0${i + 1}</span><b>${a}</b><small>${b}</small></div>`)
          .join('')}
      </div>
    </article>
@@ -811,10 +822,9 @@ function prepareQA() {
             : q.origin === '材料预测'),
     ),
   )
-  return `<div class="line between"><h2>问答练习</h2>${btn('import-qa', icon('upload') + '导入问答稿', 'soft')}</div>
- <p>这里可以提前看题、整理答题思路。直接答辩不会要求选题。</p><div id="tools-host"></div>
- <div class="line between wrap">
- <div class="switch">${[
+  return `<div class="line between wrap"><h2>问答练习</h2><div class="line">${settingsConnection ? btn('model-bank', icon('spark') + '模型出题', 'link') : ''}${btn('export-qa', icon('save') + '分工手册', 'link')}${btn('import-qa', icon('upload') + '导入问答稿', 'soft')}</div></div>
+ <p>这里可以提前看题、整理答题思路。直接答辩不会要求选题。</p>
+ <div class="qa-toolbar"><div class="switch">${[
    ['all', '全部'],
    ['history', '历史原题'],
    ['predicted', '预测'],
@@ -822,9 +832,8 @@ function prepareQA() {
    ['focus', '复习'],
  ]
    .map(([k, n]) => btn('filter', n, k === filter ? 'selected' : '', k))
-   .join('')}</div>
- <div class="line">${settingsConnection ? btn('model-bank', icon('spark') + '模型出题', 'link') : ''}${btn('export-qa', icon('save') + '分工手册', 'link')}</div></div>
- ${current().audit ? `<div class="notice">${esc(current().audit.summary)} ${btn('open-audit', '复算', 'link')}</div>` : ''}
+   .join('')}</div><div id="tools-host"></div></div>
+ ${current().audit ? `<div class="audit-strip"><span>${esc(current().audit.summary)}</span>${btn('open-audit', '复算', 'link')}</div>` : ''}
  ${
    weak.length
      ? `<details class="review-queue" ${filter === 'focus' ? 'open' : ''}><summary>优先复习 · ${weak.length} 项</summary>
@@ -891,12 +900,16 @@ function prep() {
     updateTiming()
     f.onsubmit = async (e) => {
       e.preventDefault()
-      const result = updateTiming()
-      if (!result.sum) return toast('至少保留一个讲解部分。')
-      current().timing = result
-      project.preferences = { ...project.preferences, talk: result.minutes }
-      await save()
-      toast('已更新下次汇报时长。')
+      try {
+        const result = updateTiming()
+        if (!result.sum) return toast('至少保留一个讲解部分。')
+        current().timing = result
+        project.preferences = { ...project.preferences, talk: result.minutes }
+        await save()
+        toast('已更新下次汇报时长。')
+      } catch (err) {
+        toast(reason(err))
+      }
     }
   }
 }
@@ -955,7 +968,7 @@ function addCase(item) {
 function createResearch() {
   return researchLab({
     scope: () => 'defense',
-    accent: '#254fe4',
+    accent: '#18181B',
     material: () => (project ? text() : ''),
     example: '你想从哪些真实案例中学习，或有哪些方案需要核实？',
     actionLabel: '加入练习并设为首问',

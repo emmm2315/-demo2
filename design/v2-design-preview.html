@@ -1,0 +1,2511 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>答练 · V2 视觉与交互设计稿 (Editorial Studio & Broadcast Booth)</title>
+<style>
+  :root {
+    /* Light Editorial Paper Tokens */
+    --bg-canvas: #F7F6F3;
+    --bg-subtle: #EFECE6;
+    --bg-surface: #FFFFFF;
+    --bg-hover: #F2F0EB;
+    --ink-primary: #141413;
+    --ink-secondary: #575653;
+    --ink-muted: #85837D;
+    --border-hairline: #E4E3DF;
+    --border-strong: #CFCBC4;
+
+    /* Restrained Actions & Signals */
+    --action-primary: #18181B;
+    --action-primary-hover: #27272A;
+    --accent-cobalt: #1D4ED8;
+    --accent-cobalt-soft: #EFF4FF;
+    --signal-rec: #D93829;
+    --signal-rec-soft: #FEF2F2;
+    --signal-amber: #9A5B13;
+    --signal-amber-bg: #FEF7EC;
+    --signal-amber-border: #F2DEC0;
+    --signal-emerald: #166534;
+    --signal-emerald-bg: #F0FDF4;
+    --signal-emerald-border: #BBF7D0;
+
+    /* Dark Broadcast Booth Tokens */
+    --booth-bg: #0C0D10;
+    --booth-surface: #14161B;
+    --booth-elevated: #1C1F26;
+    --booth-border: #262932;
+    --booth-border-strong: #363A47;
+    --booth-ink: #F4F4F6;
+    --booth-secondary: #B4B8C4;
+    --booth-muted: #7E8392;
+    --booth-rec: #E5484D;
+    --booth-wave: #3B82F6;
+
+    /* Geometry & Typography */
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+    --shadow-card: 0 1px 2px rgba(20, 20, 19, 0.04);
+    --shadow-modal: 0 18px 48px rgba(20, 20, 19, 0.14), 0 1px 3px rgba(20, 20, 19, 0.08);
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font: 14px/1.6 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  .num, time, .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  h1, h2, h3, h4, p {
+    margin: 0;
+  }
+
+  button, select, input, textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  /* =========================================================
+     TOP WORKSPACE HEADER (#site)
+     ========================================================= */
+  .site-header {
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-hairline);
+    height: 56px;
+    display: flex;
+    align-items: center;
+  }
+
+  .site-header-inner {
+    width: min(1320px, 94%);
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 16px;
+    letter-spacing: -0.01em;
+    color: var(--ink-primary);
+  }
+
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-sm);
+    background: var(--ink-primary);
+    color: #FFFFFF;
+    display: grid;
+    place-items: center;
+  }
+
+  .brand-sub {
+    font-weight: 400;
+    font-size: 12px;
+    color: var(--ink-muted);
+    padding-left: 10px;
+    border-left: 1px solid var(--border-hairline);
+  }
+
+  .nav-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .nav-tab {
+    border: 0;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    position: relative;
+  }
+
+  .nav-tab:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .nav-tab.active {
+    color: var(--ink-primary);
+    font-weight: 600;
+    background: var(--bg-subtle);
+  }
+
+  .header-actions {
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* =========================================================
+     BUTTONS, INPUTS, TAGS & COMMON PRIMITIVES
+     ========================================================= */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 13px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s, border-color 0.12s;
+  }
+
+  .btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .btn-primary {
+    background: var(--action-primary);
+    border-color: var(--action-primary);
+    color: #FFFFFF;
+    font-weight: 600;
+  }
+
+  .btn-primary:hover {
+    background: var(--action-primary-hover);
+    border-color: var(--action-primary-hover);
+  }
+
+  .btn-ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--ink-secondary);
+    padding: 0 9px;
+  }
+
+  .btn-ghost:hover {
+    background: var(--bg-hover);
+    border-color: transparent;
+    color: var(--ink-primary);
+  }
+
+  .btn-lg {
+    height: 38px;
+    padding: 0 16px;
+    font-size: 13.5px;
+  }
+
+  .select-pill {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-primary);
+  }
+
+  .status-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--signal-emerald);
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 21px;
+    padding: 0 7px;
+    border-radius: var(--radius-xs);
+    font-size: 11.5px;
+    font-weight: 500;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--ink-secondary);
+    white-space: nowrap;
+  }
+
+  .badge-amber {
+    background: var(--signal-amber-bg);
+    border-color: var(--signal-amber-border);
+    color: var(--signal-amber);
+  }
+
+  .badge-emerald {
+    background: var(--signal-emerald-bg);
+    border-color: var(--signal-emerald-border);
+    color: var(--signal-emerald);
+  }
+
+  .badge-ink {
+    background: var(--ink-primary);
+    border-color: var(--ink-primary);
+    color: #FFFFFF;
+    font-family: var(--font-mono);
+  }
+
+  .kicker {
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .workspace-main {
+    width: min(1320px, 94%);
+    margin: 0 auto;
+    padding: 24px 0 40px;
+  }
+
+  .page-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    padding-bottom: 18px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .page-head h1 {
+    font-size: 24px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .page-head p {
+    color: var(--ink-secondary);
+    font-size: 13.5px;
+    margin-top: 4px;
+  }
+
+  .card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-card);
+  }
+
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg-subtle);
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    gap: 2px;
+  }
+
+  .segmented button {
+    border: 0;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .segmented button.active {
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+
+  .ico {
+    width: 15px;
+    height: 15px;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex-shrink: 0;
+  }
+
+  /* =========================================================
+     SCREEN 01-A: FIRST-TIME IMPORT (NO 3D MIC POSTER!)
+     ========================================================= */
+  .first-import-shell {
+    max-width: 1060px;
+    margin: 22px auto 0;
+    display: grid;
+    grid-template-columns: 1.32fr 0.95fr;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  .import-form-pane {
+    padding: 34px 38px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .import-form-pane h1 {
+    font-size: 23px;
+    letter-spacing: -0.02em;
+    margin-top: 4px;
+  }
+
+  .import-form-pane .lead {
+    color: var(--ink-secondary);
+    font-size: 13.5px;
+    margin-top: 4px;
+  }
+
+  .drop-zone {
+    border: 1px dashed var(--border-strong);
+    background: var(--bg-canvas);
+    border-radius: var(--radius-md);
+    padding: 26px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .drop-zone:hover {
+    border-color: var(--ink-primary);
+    background: var(--bg-hover);
+  }
+
+  .drop-icon-box {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    display: grid;
+    place-items: center;
+    color: var(--ink-primary);
+  }
+
+  .selected-files-list {
+    width: 100%;
+    margin-top: 8px;
+    border-top: 1px solid var(--border-hairline);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    text-align: left;
+  }
+
+  .selected-file-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+    padding: 5px 9px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+  }
+
+  .field-grid {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 14px;
+  }
+
+  .field-label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .field-input {
+    height: 36px;
+    padding: 0 11px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    font-size: 13.5px;
+    font-weight: 400;
+  }
+
+  /* Editorial Spec Sheet replacing studio.png poster */
+  .import-spec-pane {
+    background: #F3F1EC;
+    border-left: 1px solid var(--border-hairline);
+    padding: 34px 32px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .spec-step-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 18px;
+  }
+
+  .spec-step {
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    gap: 10px;
+    align-items: start;
+    padding-bottom: 14px;
+    border-bottom: 1px solid #E2DFD7;
+  }
+
+  .spec-step:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .spec-num {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+    height: 22px;
+    display: grid;
+    place-items: center;
+  }
+
+  .spec-step b {
+    display: block;
+    font-size: 13.5px;
+    color: var(--ink-primary);
+  }
+
+  .spec-step small {
+    display: block;
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+    margin-top: 2px;
+  }
+
+  .spec-privacy-note {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  /* =========================================================
+     SCREEN 01-B: PROJECT WORKSPACE (home)
+     ========================================================= */
+  .home-grid {
+    display: grid;
+    grid-template-columns: 1.62fr 1fr;
+    gap: 20px;
+    align-items: start;
+  }
+
+  .deck-stage-card {
+    padding: 18px 20px;
+  }
+
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+
+  .card-header h2 {
+    font-size: 15px;
+    font-weight: 650;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Simulated Realistic 16:9 Slide Deck */
+  .slide-viewport {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    background: #FFFFFF;
+    position: relative;
+    overflow: hidden;
+    padding: 32px 38px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .slide-topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    border-bottom: 1px solid #EFECE6;
+    padding-bottom: 10px;
+  }
+
+  .slide-body-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 24px;
+    align-items: center;
+    margin: auto 0;
+  }
+
+  .slide-headline {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: #141413;
+    line-height: 1.32;
+  }
+
+  .slide-points {
+    margin: 12px 0 0;
+    padding-left: 16px;
+    color: #454440;
+    font-size: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .slide-metric-box {
+    background: #F9F8F6;
+    border: 1px solid #E6E4DF;
+    border-radius: 6px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .metric-bar-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .metric-bar-track {
+    height: 7px;
+    background: #E8E6E0;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+
+  .metric-bar-fill {
+    height: 100%;
+    background: #18181B;
+  }
+
+  .slide-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--ink-muted);
+    border-top: 1px solid #EFECE6;
+    padding-top: 10px;
+  }
+
+  .deck-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  .home-side-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* Clean Editorial Runbook Card (replaces navy gradient + studio.png) */
+  .runbook-card {
+    padding: 18px 20px;
+  }
+
+  .runbook-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 14px;
+  }
+
+  .runbook-cell {
+    padding: 11px 12px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-canvas);
+  }
+
+  .runbook-cell span {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+    display: block;
+  }
+
+  .runbook-cell b {
+    font-size: 13px;
+    display: block;
+    margin-top: 2px;
+  }
+
+  .runbook-cell small {
+    font-size: 12px;
+    color: var(--ink-secondary);
+    display: block;
+    margin-top: 2px;
+  }
+
+  .takes-card {
+    padding: 18px 20px;
+  }
+
+  .take-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 0;
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  .take-row:first-of-type {
+    margin-top: 6px;
+  }
+
+  .take-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    display: grid;
+    place-items: center;
+    color: var(--ink-secondary);
+    flex-shrink: 0;
+  }
+
+  /* =========================================================
+     SCREEN 02: PREP, QUESTION BANK & DATA AUDIT
+     ========================================================= */
+  .prep-layout {
+    display: grid;
+    grid-template-columns: 208px minmax(0, 1fr);
+    gap: 22px;
+    align-items: start;
+  }
+
+  .prep-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .prep-rail-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .prep-rail-btn.active {
+    background: var(--bg-surface);
+    border-color: var(--border-hairline);
+    color: var(--ink-primary);
+    font-weight: 600;
+    box-shadow: var(--shadow-card);
+  }
+
+  .prep-rail-note {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: #F2F0EB;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+
+  .prep-sheet {
+    padding: 16px 20px;
+  }
+
+  /* Integrated Provenance & Filter Bar (eliminates awkward floating buttons) */
+  .qa-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 0;
+    margin: 9px 0 11px;
+    border-top: 1px solid var(--border-hairline);
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .provenance-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .audit-summary-strip {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr;
+    gap: 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--border-hairline);
+    border-left: 3px solid var(--ink-primary);
+    border-radius: var(--radius-sm);
+    background: #FAFAF8;
+    margin-bottom: 12px;
+    align-items: center;
+  }
+
+  .mini-sweep {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .mini-sweep-row {
+    display: grid;
+    grid-template-columns: 42px 1fr 76px;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+  }
+
+  .mini-sweep-bar {
+    height: 6px;
+    background: #E5E3DD;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .mini-sweep-bar i {
+    display: block;
+    height: 100%;
+    background: var(--ink-primary);
+  }
+
+  .mini-sweep-row.critical .mini-sweep-bar i {
+    background: var(--signal-amber);
+  }
+
+  .bank-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 11px;
+  }
+
+  .q-card {
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    background: var(--bg-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .q-card.first-pick {
+    border-color: var(--ink-primary);
+    box-shadow: inset 0 0 0 1px var(--ink-primary);
+  }
+
+  .q-card h3 {
+    font-size: 13.5px;
+    line-height: 1.44;
+    font-weight: 650;
+    color: var(--ink-primary);
+  }
+
+  .cite-quote {
+    background: var(--bg-canvas);
+    border-left: 2px solid var(--border-strong);
+    padding: 6px 10px;
+    border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+
+  .cite-quote span {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+    margin-bottom: 2px;
+  }
+
+  .q-card-foot {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* =========================================================
+     SCREEN 03: DARK BROADCAST BOOTH (LIVE Q&A, NO JUDGE.PNG!)
+     ========================================================= */
+  .booth-screen {
+    height: 100vh;
+    min-height: 760px;
+    background: var(--booth-bg);
+    color: var(--booth-ink);
+    display: flex;
+    flex-direction: column;
+    padding: 14px 24px 18px;
+    gap: 12px;
+  }
+
+  .booth-topbar {
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--booth-border);
+  }
+
+  .rec-tally {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-radius: var(--radius-xs);
+    background: rgba(229, 72, 77, 0.12);
+    border: 1px solid rgba(229, 72, 77, 0.32);
+    color: #FCA5A5;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--booth-rec);
+  }
+
+  .booth-timer-pill {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 10px;
+    background: var(--booth-surface);
+    border: 1px solid var(--booth-border);
+    padding: 5px 14px;
+    border-radius: var(--radius-sm);
+  }
+
+  .booth-timer-pill strong {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 20px;
+    letter-spacing: 0.02em;
+    color: #FFFFFF;
+  }
+
+  .booth-btn {
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--booth-border-strong);
+    background: var(--booth-surface);
+    color: var(--booth-ink);
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+
+  .booth-btn:hover {
+    background: var(--booth-elevated);
+  }
+
+  .booth-btn-danger {
+    background: rgba(229, 72, 77, 0.14);
+    border-color: rgba(229, 72, 77, 0.38);
+    color: #FECACA;
+  }
+
+  .booth-btn-primary {
+    background: #F4F4F6;
+    border-color: #F4F4F6;
+    color: #0C0D10;
+    font-weight: 650;
+    height: 36px;
+    padding: 0 18px;
+  }
+
+  /* 35% Judge Interrogation Dock + 65% Prominent Slide Stage */
+  .booth-stage-qa {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(340px, 0.54fr) minmax(0, 1fr);
+    gap: 18px;
+    align-items: stretch;
+  }
+
+  .judge-dock {
+    background: var(--booth-surface);
+    border: 1px solid var(--booth-border);
+    border-radius: var(--radius-lg);
+    padding: 20px 22px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .judge-dock-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--booth-border);
+  }
+
+  .judge-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 3px 8px;
+    border-radius: var(--radius-xs);
+    background: var(--booth-elevated);
+    border: 1px solid var(--booth-border-strong);
+    color: var(--booth-secondary);
+  }
+
+  /* Neural TTS Audio Spectrum Waveform Box */
+  .waveform-box {
+    background: #0F1116;
+    border: 1px solid var(--booth-border);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .waveform-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--booth-muted);
+  }
+
+  .waveform-bars {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .waveform-bars span {
+    flex: 1;
+    background: var(--booth-wave);
+    border-radius: 2px;
+    opacity: 0.88;
+  }
+
+  .judge-question-body {
+    margin: auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .judge-question-body h1 {
+    font-size: 21px;
+    line-height: 1.5;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: #FFFFFF;
+  }
+
+  .judge-context-note {
+    font-size: 12.5px;
+    color: var(--booth-muted);
+    padding-left: 10px;
+    border-left: 2px solid var(--booth-border-strong);
+  }
+
+  .judge-dock-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 12px;
+    border-top: 1px solid var(--booth-border);
+  }
+
+  /* Prominent 65% Slide Deck Container in Q&A */
+  .booth-slide-bay {
+    background: #111318;
+    border: 1px solid var(--booth-border);
+    border-radius: var(--radius-lg);
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    position: relative;
+  }
+
+  .booth-slide-frame {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    place-items: center;
+  }
+
+  .booth-slide-frame .slide-viewport {
+    max-height: 100%;
+    width: min(100%, 820px);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  }
+
+  .booth-slide-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* Unobtrusive PIP Camera Preview */
+  .pip-camera {
+    width: 152px;
+    height: 92px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--booth-border-strong);
+    background: linear-gradient(145deg, #1F232D, #12151C);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--booth-secondary);
+  }
+
+  .booth-answer-bar {
+    background: var(--booth-surface);
+    border: 1px solid var(--booth-border);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .booth-answer-input {
+    background: #0F1116;
+    border: 1px solid var(--booth-border);
+    border-radius: var(--radius-sm);
+    color: var(--booth-ink);
+    padding: 8px 12px;
+    height: 38px;
+    font-size: 13.5px;
+    width: 100%;
+  }
+
+  /* =========================================================
+     SCREEN 04: TIMELINE REVIEW ROOM (DUAL-MONITOR + SCRUBBER)
+     ========================================================= */
+  .verdict-sheet {
+    padding: 11px 16px;
+    border-left: 3px solid var(--ink-primary);
+    margin-bottom: 10px;
+  }
+
+  .verdict-summary {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.48;
+    color: var(--ink-primary);
+    margin: 4px 0 8px;
+  }
+
+  .finding-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .finding-card {
+    text-align: left;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .finding-card:hover, .finding-card.active {
+    background: var(--bg-surface);
+    border-color: var(--ink-primary);
+  }
+
+  /* Dual-Monitor Cinema Stage + Unified Timeline Track */
+  .cinema-review-card {
+    padding: 11px 14px;
+    margin-bottom: 10px;
+  }
+
+  .dual-monitors {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .monitor-pane {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .monitor-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+  }
+
+  .video-mock, .cinema-review-card .slide-viewport {
+    width: 100%;
+    height: 154px;
+    aspect-ratio: auto;
+  }
+
+  .video-mock {
+    background: #12141A;
+    border-radius: var(--radius-sm);
+    border: 1px solid #262932;
+    position: relative;
+    padding: 12px 14px;
+    color: #F4F4F6;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .speaker-silhouette {
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    color: #9498A4;
+    font-size: 12.5px;
+  }
+
+  .video-controls-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(20, 22, 27, 0.86);
+    border: 1px solid #2C303B;
+    padding: 6px 10px;
+    border-radius: var(--radius-xs);
+    font-size: 12px;
+  }
+
+  /* Multi-Track Visual Timeline Scrubber */
+  .timeline-bay {
+    margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .timeline-ruler {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-muted);
+  }
+
+  .timeline-track {
+    position: relative;
+    height: 28px;
+    display: flex;
+    gap: 3px;
+    background: var(--bg-subtle);
+    padding: 3px;
+    border-radius: var(--radius-sm);
+  }
+
+  .tl-seg {
+    height: 100%;
+    border: 1px solid var(--border-hairline);
+    border-radius: 4px;
+    background: var(--bg-surface);
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .tl-seg.qa {
+    background: #F3F1EC;
+  }
+
+  .tl-seg.active {
+    background: var(--ink-primary);
+    border-color: var(--ink-primary);
+    color: #FFFFFF;
+    font-weight: 600;
+  }
+
+  .timeline-markers {
+    position: relative;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .marker-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .marker-tick {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    background: var(--ink-muted);
+  }
+
+  .marker-tick.amber {
+    background: var(--signal-amber);
+  }
+
+  .marker-tick.cobalt {
+    background: var(--accent-cobalt);
+  }
+
+  /* Bottom Inspector: Chapter List + Verbatim vs Evidence Comparison */
+  .review-inspector-grid {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .chapter-list-card {
+    padding: 10px 12px;
+  }
+
+  .chapter-btn {
+    width: 100%;
+    text-align: left;
+    border: 1px solid transparent;
+    background: transparent;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .chapter-btn.active {
+    background: var(--bg-subtle);
+    border-color: var(--border-hairline);
+  }
+
+  .inspector-sheet {
+    padding: 12px 16px;
+  }
+
+  .comparison-columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin: 6px 0 8px;
+  }
+
+  .cue-box, .evidence-box {
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    padding: 7px 11px;
+    background: var(--bg-canvas);
+  }
+
+  .evidence-box {
+    background: #FAFAF8;
+  }
+
+  /* Prototype Interactive Switcher (Hidden in ?clean=1 screenshot mode) */
+  .proto-switcher {
+    position: fixed;
+    bottom: 14px;
+    right: 16px;
+    z-index: 999;
+    background: rgba(20, 20, 19, 0.94);
+    color: #FFFFFF;
+    padding: 6px;
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    border: 1px solid #363A47;
+  }
+
+  .proto-switcher button {
+    border: 0;
+    background: transparent;
+    color: #B4B8C4;
+    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  .proto-switcher button.active {
+    background: #FFFFFF;
+    color: #141413;
+    font-weight: 600;
+  }
+
+  body.clean-shot .proto-switcher {
+    display: none !important;
+  }
+</style>
+</head>
+<body>
+
+<!-- =========================================================
+     VIEW 1A: 首次导入 (First-Time Import — No 3D Mic Poster)
+     ========================================================= -->
+<section data-view="import" hidden>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 10v4m4.5-7v10M14 4v16m4.5-11v6"/></svg>
+        </span>
+        答练
+        <span class="brand-sub">项目答辩审片与演练工作台</span>
+      </div>
+      <div></div>
+      <div class="header-actions">
+        <span class="status-chip"><span class="dot"></span>本机离线解析就绪</span>
+        <button class="btn btn-ghost">使用说明</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace-main">
+    <div class="first-import-shell">
+      <div class="import-form-pane">
+        <div>
+          <span class="kicker">NEW DEFENSE WORKSPACE · 新建立项</span>
+          <h1>导入你的答辩主讲与佐证材料</h1>
+          <p class="lead">材料在本机浏览器与本地服务内完成分页提取，随后可直接进场演练或逐项核对证据。</p>
+        </div>
+
+        <div class="segmented" style="width: fit-content;">
+          <button class="active">上传文档材料</button>
+          <button>粘贴文字提要</button>
+        </div>
+
+        <div class="drop-zone">
+          <span class="drop-icon-box">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M12 16V4m-4.5 4.5L12 4l4.5 4.5M4 17v3h16v-3"/></svg>
+          </span>
+          <strong style="font-size: 14px;">拖入 PPTX / PDF / DOCX，或点击选择本地文件</strong>
+          <span style="font-size: 12px; color: var(--ink-muted);">支持同时导入主讲幻灯片与技术报告 · 单份上限 <span class="num">15 MB</span> · 最多 <span class="num">8</span> 份</span>
+          <div class="selected-files-list">
+            <div class="selected-file-item">
+              <span><strong>同频-小组协作助手-终审答辩.pptx</strong> <span class="badge">主讲幻灯片</span></span>
+              <span class="num" style="color: var(--ink-muted);">12 页 · 4.2 MB</span>
+            </div>
+            <div class="selected-file-item">
+              <span><strong>技术测试报告与对照实验记录.pdf</strong> <span class="badge">佐证材料</span></span>
+              <span class="num" style="color: var(--ink-muted);">18 段 · 1.8 MB</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <label class="field-label">
+            项目名称
+            <input class="field-input" value="同频 · 小组协作分歧识别助手">
+          </label>
+          <label class="field-label">
+            答辩评审场景
+            <select class="field-input">
+              <option selected>大学生软件创新大赛（国赛终审）</option>
+              <option>课程综合项目结题答辩</option>
+              <option>学位论文开题与中期考核</option>
+            </select>
+          </label>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 4px;">
+          <span style="font-size: 12px; color: var(--ink-muted);">创建后可选择本地规则评委、Codex 或兼容 API。</span>
+          <button class="btn btn-primary btn-lg" style="min-width: 156px;">解析材料并建档</button>
+        </div>
+      </div>
+
+      <aside class="import-spec-pane">
+        <div>
+          <span class="kicker">REHEARSAL PROTOCOL · 演练规程</span>
+          <h2 style="font-size: 17px; margin-top: 6px; letter-spacing: -0.01em;">把每一场模拟都留存为可审阅的证据链</h2>
+          <div class="spec-step-list">
+            <div class="spec-step">
+              <span class="spec-num">01</span>
+              <div>
+                <b>原文快照与跨文档口径比对</b>
+                <small>自动锁定 PPT 与实验报告中的量化指标差异，版本迭代不覆盖旧场次快照。</small>
+              </div>
+            </div>
+            <div class="spec-step">
+              <span class="spec-num">02</span>
+              <div>
+                <b>全屏导播计时汇报</b>
+                <small>汇报阶段隐藏一切提示词与题库，仅保留主讲画面、倒计时与团队交接标记。</small>
+              </div>
+            </div>
+            <div class="spec-step">
+              <span class="spec-num">03</span>
+              <div>
+                <b>自然语音评委深挖追问</b>
+                <small>针对口头陈述与材料不一致处连环追问，支持随时翻阅幻灯片举证作答。</small>
+              </div>
+            </div>
+            <div class="spec-step">
+              <span class="spec-num">04</span>
+              <div>
+                <b>双监看器时间轴复盘重练</b>
+                <small>录像与翻页轨迹逐秒同步，定位薄弱论断后可一键发起单章重讲或单题重答。</small>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="spec-privacy-note">
+          <div style="display: flex; justify-content: space-between; font-weight: 600; color: var(--ink-primary);">
+            <span>本地存储与隐私边界</span>
+            <span class="num">LOCAL-FIRST</span>
+          </div>
+          <span>音视频分片与源文件仅保存在当前浏览器及本机服务目录；外部模型仅在授权后接收必要文本摘录。</span>
+        </div>
+      </aside>
+    </div>
+  </main>
+</section>
+
+<!-- =========================================================
+     VIEW 1B: 项目首页工作台 (Project Workspace)
+     ========================================================= -->
+<section data-view="home" hidden>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 10v4m4.5-7v10M14 4v16m4.5-11v6"/></svg>
+        </span>
+        答练
+      </div>
+      <nav class="nav-tabs">
+        <button class="nav-tab active">项目首页</button>
+        <button class="nav-tab">项目材料</button>
+        <button class="nav-tab">分步准备</button>
+        <button class="nav-tab">答辩记录</button>
+      </nav>
+      <div class="header-actions">
+        <button class="status-chip"><span class="dot"></span>评委模型 · Codex</button>
+        <select class="select-pill">
+          <option>同频 · 小组协作分歧识别助手</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace-main">
+    <div class="page-head">
+      <div>
+        <span class="kicker">软件创新大赛　/　WORKSPACE · <span class="num">V2</span> 材料基线</span>
+        <h1>
+          同频 · 小组协作分歧识别助手
+          <button class="btn btn-ghost" style="height: 28px; padding: 0 6px;" title="重命名项目">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M4 16.5 16.5 4l3.5 3.5L7.5 20H4zM14.5 6l3.5 3.5"/></svg>
+          </button>
+        </h1>
+      </div>
+      <div style="display: flex; gap: 10px;">
+        <button class="btn btn-lg">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M4 5.5h16M4 12h16M4 18.5h10"/></svg>
+          分步准备与题库
+        </button>
+        <button class="btn btn-primary btn-lg">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>
+          进入答辩演练室
+        </button>
+      </div>
+    </div>
+
+    <div class="home-grid">
+      <article class="card deck-stage-card">
+        <div class="card-header">
+          <h2>
+            当前主讲材料
+            <span class="badge badge-ink">V2</span>
+            <span class="badge">含 1 份实验报告佐证</span>
+          </h2>
+          <div style="display: flex; gap: 6px;">
+            <button class="btn btn-ghost">切换主讲版本</button>
+            <button class="btn">逐页预览</button>
+          </div>
+        </div>
+
+        <div class="slide-viewport">
+          <div class="slide-topbar">
+            <span>同频 · 课程项目小组实时讨论分歧检测系统</span>
+            <span class="num">SLIDE 04 / 12 · 对照实验与消融验证</span>
+          </div>
+          <div class="slide-body-grid">
+            <div>
+              <span class="badge" style="margin-bottom: 8px;">核心量化结论</span>
+              <div class="slide-headline">在 36 组真实课程会议语料上，议题内观点冲突识别 F1 达 <span class="num">92.4%</span></div>
+              <ul class="slide-points">
+                <li>双通道架构：本地 Whisper 流式转写 + 议题锚点图谱比对</li>
+                <li>相比单纯余弦阈值基线，无效打断提醒率下降 <span class="num">35.0%</span></li>
+                <li>端到端平均响应延迟 <span class="num">420 ms</span>，支持无网教室离线部署</li>
+              </ul>
+            </div>
+            <div class="slide-metric-box">
+              <div style="display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 600;">
+                <span>实验组 vs 传统基线准确率</span>
+                <span class="num" style="color: var(--ink-muted);">N = 36 组</span>
+              </div>
+              <div class="metric-bar-row">
+                <div style="display: flex; justify-content: space-between;"><span>同频 V2 (议题锚点 + 立场分类)</span><b class="num">92.4%</b></div>
+                <div class="metric-bar-track"><div class="metric-bar-fill" style="width: 92.4%;"></div></div>
+              </div>
+              <div class="metric-bar-row">
+                <div style="display: flex; justify-content: space-between;"><span>同频 V1 (仅句向量滑动窗口)</span><b class="num">84.1%</b></div>
+                <div class="metric-bar-track"><div class="metric-bar-fill" style="width: 84.1%; background: #787670;"></div></div>
+              </div>
+              <div class="metric-bar-row">
+                <div style="display: flex; justify-content: space-between;"><span>关键词触发规则基线</span><b class="num">67.5%</b></div>
+                <div class="metric-bar-track"><div class="metric-bar-fill" style="width: 67.5%; background: #B8B5AD;"></div></div>
+              </div>
+            </div>
+          </div>
+          <div class="slide-footer">
+            <span>2026 软件创新大赛终审汇报</span>
+            <span class="num">v2-defense-deck.pptx · Page 4</span>
+          </div>
+        </div>
+
+        <div class="deck-meta-bar">
+          <div>
+            <strong style="font-size: 13.5px;">v2-defense-deck.pptx</strong>
+            <span style="color: var(--ink-muted); font-size: 12.5px; margin-left: 8px;" class="num">V2 · 12 页原页渲染 · 12/21 16:40 更新（已关联实验核验 8 对样本）</span>
+          </div>
+          <button class="btn">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            补充佐证材料
+          </button>
+        </div>
+      </article>
+
+      <div class="home-side-stack">
+        <article class="card runbook-card">
+          <div class="card-header" style="margin-bottom: 6px;">
+            <div>
+              <span class="kicker">STANDARD SESSION · 正式演练流程</span>
+              <h2 style="margin-top: 3px;">完整汇报 + 评委现场质询</h2>
+            </div>
+            <span class="badge num">5m + 5m</span>
+          </div>
+          <p style="font-size: 12.5px; color: var(--ink-secondary);">模拟真实答辩高压节奏：汇报阶段评委静默记录，汇报结束后围绕薄弱证据链动态追问，整场确认结束后出具逐字审计报告。</p>
+          <div class="runbook-grid">
+            <div class="runbook-cell">
+              <span>STEP 01</span>
+              <b>设备与声纹检查</b>
+              <small>确认镜头、电平与成员分工</small>
+            </div>
+            <div class="runbook-cell">
+              <span>STEP 02</span>
+              <b>限时连续汇报</b>
+              <small>键盘翻页，自动对齐页码时间码</small>
+            </div>
+            <div class="runbook-cell">
+              <span>STEP 03</span>
+              <b>语音评委深挖</b>
+              <small>神经语音发问，支持翻页举证</small>
+            </div>
+            <div class="runbook-cell">
+              <span>STEP 04</span>
+              <b>审片与定向重练</b>
+              <small>回看卡壳片段，单章/单题复练</small>
+            </div>
+          </div>
+        </article>
+
+        <article class="card takes-card">
+          <div class="card-header" style="margin-bottom: 8px;">
+            <h2>近期演练记录</h2>
+            <button class="btn btn-ghost">全部 4 场记录</button>
+          </div>
+
+          <div class="take-row">
+            <span class="take-icon">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M3 7h12v10H3zM15 10l6-3v10l-6-3"/></svg>
+            </span>
+            <div style="flex: 1; min-width: 0;">
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <strong style="font-size: 13.5px;">完整答辩</strong>
+                <span class="badge badge-emerald">已同步</span>
+                <span class="badge badge-amber">2 项待补证</span>
+              </div>
+              <span class="num" style="font-size: 12px; color: var(--ink-muted);">12/21 15:18 · V2 · 09:42 · 4 轮问答 · 2 人同场</span>
+            </div>
+            <button class="btn">查看复盘</button>
+          </div>
+
+          <div class="take-row" style="padding-bottom: 2px;">
+            <span class="take-icon">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v3"/></svg>
+            </span>
+            <div style="flex: 1; min-width: 0;">
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <strong style="font-size: 13.5px;">问答重答 · 统计口径核对</strong>
+                <span class="badge">已解释</span>
+              </div>
+              <span class="num" style="font-size: 12px; color: var(--ink-muted);">12/21 14:05 · V1 · 02:15 · 2 轮追问 · 单人</span>
+            </div>
+            <button class="btn btn-ghost">查看复盘</button>
+          </div>
+        </article>
+      </div>
+    </div>
+  </main>
+</section>
+
+<!-- =========================================================
+     VIEW 2: 分步准备与题库数据审校 (Prep & Question Bank + Data Audit)
+     ========================================================= -->
+<section data-view="prep" hidden>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 10v4m4.5-7v10M14 4v16m4.5-11v6"/></svg>
+        </span>
+        答练
+      </div>
+      <nav class="nav-tabs">
+        <button class="nav-tab">项目首页</button>
+        <button class="nav-tab">项目材料</button>
+        <button class="nav-tab active">分步准备</button>
+        <button class="nav-tab">答辩记录</button>
+      </nav>
+      <div class="header-actions">
+        <button class="status-chip"><span class="dot"></span>评委模型 · Codex</button>
+        <select class="select-pill">
+          <option>同频 · 小组协作分歧识别助手</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace-main">
+    <div class="page-head">
+      <div>
+        <span class="kicker">同频 · 小组协作分歧识别助手　/　<span class="num">V2</span> 备赛审校台</span>
+        <h1>分步准备与质询题库</h1>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button class="btn">导出团队分工手册</button>
+        <button class="btn btn-primary btn-lg">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>
+          直接进入答辩
+        </button>
+      </div>
+    </div>
+
+    <div class="prep-layout">
+      <aside class="prep-rail">
+        <button class="prep-rail-btn"><span class="num" style="color: var(--ink-muted);">01</span>材料要点核对</button>
+        <button class="prep-rail-btn"><span class="num" style="color: var(--ink-muted);">02</span>逐页讲解提纲</button>
+        <button class="prep-rail-btn"><span class="num" style="color: var(--ink-muted);">03</span>汇报篇幅配比</button>
+        <button class="prep-rail-btn active"><span class="num">04</span>质询题库与核验</button>
+        <div class="prep-rail-note">
+          <strong style="display: block; color: var(--ink-primary); margin-bottom: 4px;">审校提示隔离机制</strong>
+          备赛区的参考要点、引文卡片与实验敏感性提示在正式录制时全程隐藏，避免依赖提词稿。
+        </div>
+      </aside>
+
+      <article class="card prep-sheet">
+        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;">
+          <div>
+            <h2 style="font-size: 17px; font-weight: 650;">统一质询题库与来源核验</h2>
+            <p style="font-size: 13px; color: var(--ink-secondary); margin-top: 2px;">汇集跨文档矛盾预测、实验复算脆弱点、公开研究推演与赛场历史字幕原题。</p>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn">模型更新预测题</button>
+            <button class="btn">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M4 17v3h16v-3"/></svg>
+              导入问答稿
+            </button>
+          </div>
+        </div>
+
+        <!-- Integrated Filter + Provenance Bar -->
+        <div class="qa-toolbar">
+          <div class="segmented">
+            <button class="active">全部 <span class="num" style="opacity: 0.7;">14</span></button>
+            <button>材料预测 <span class="num" style="opacity: 0.7;">6</span></button>
+            <button>历史原题 <span class="num" style="opacity: 0.7;">4</span></button>
+            <button>现场追问库 <span class="num" style="opacity: 0.7;">4</span></button>
+            <button>待复习 <span class="num" style="color: var(--signal-amber);">2</span></button>
+          </div>
+
+          <div class="provenance-tools">
+            <button class="btn">
+              <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16 16 4.5 4.5"/></svg>
+              自主研究与 Watch · <span class="num">2</span>
+            </button>
+            <button class="btn" style="border-color: var(--ink-primary); font-weight: 600;">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M4 19h16M7 15v-5m5 5V6m5 9v-3"/></svg>
+              实验数据核验 · <span class="num">8对 / -35.0%</span>
+            </button>
+            <button class="btn">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M4 5h16v13H8l-4 3z"/></svg>
+              本地字幕选题 · <span class="num">5</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Embedded Experimental Data Sensitivity Strip (connected to #audit) -->
+        <div class="audit-summary-strip">
+          <div>
+            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+              <span class="badge badge-amber">敏感性预警 · 脆弱结论</span>
+              <span class="num" style="font-size: 12px; color: var(--ink-muted);">绑定幻灯片 04 · 门槛：降幅 ≥ 35%</span>
+            </div>
+            <div style="font-size: 13px; color: var(--ink-primary);">
+              均值口径降幅 <strong class="num">35.0%</strong>（刚达标），但逐对等权平均仅为 <strong class="num">26.83%</strong>。仅移去 <strong class="num">1 对极端样本 (A08)</strong> 结论即翻转为 <strong class="num">21.0%</strong>（未达标）。
+            </div>
+            <div style="margin-top: 6px;">
+              <button class="btn btn-ghost" style="height: 26px; padding: 0 8px; font-size: 12px; color: var(--accent-cobalt);">展开完整配对复算面板 (#audit)</button>
+            </div>
+          </div>
+          <div class="mini-sweep">
+            <div class="mini-sweep-row critical">
+              <span>A08</span>
+              <span class="mini-sweep-bar"><i style="width: 96%;"></i></span>
+              <span style="text-align: right; color: var(--signal-amber); font-weight: 600;">-14.000 pp</span>
+            </div>
+            <div class="mini-sweep-row">
+              <span>A02</span>
+              <span class="mini-sweep-bar"><i style="width: 22%;"></i></span>
+              <span style="text-align: right; color: var(--ink-secondary);">+2.222 pp</span>
+            </div>
+            <div class="mini-sweep-row">
+              <span>A01</span>
+              <span class="mini-sweep-bar"><i style="width: 19%;"></i></span>
+              <span style="text-align: right; color: var(--ink-secondary);">+1.889 pp</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="bank-grid">
+          <div class="q-card first-pick">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <div style="display: flex; gap: 6px;">
+                <span class="badge badge-ink">首问锁定</span>
+                <span class="badge">数据核验推演</span>
+                <span class="badge badge-amber">待复核</span>
+              </div>
+              <span class="num" style="font-size: 11.5px; color: var(--ink-muted);">负责人：陈默（算法）</span>
+            </div>
+            <h3>移去样本 A08（原耗时 300s → 97s）后无效打断降幅从 35% 跌至 21%，请说明 A08 的实验场景是否具有代表性？</h3>
+            <div class="cite-quote">
+              <span>v2-defense-deck.pptx · SLIDE 04 / 实验记录表 第 9 行</span>
+              “相比单纯余弦阈值基线，无效打断提醒率下降 35.0%（配对样本 N=8 对）”
+            </div>
+            <div class="q-card-foot">
+              <button class="btn btn-primary" style="height: 30px;">单题进场演练</button>
+              <div style="display: flex; gap: 4px;">
+                <button class="btn btn-ghost" style="height: 30px;">取消首问</button>
+                <button class="btn btn-ghost" style="height: 30px;">分工与要点</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="q-card">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <div style="display: flex; gap: 6px;">
+                <span class="badge">跨文档口径核对</span>
+                <span class="badge">未练习</span>
+              </div>
+              <span class="num" style="font-size: 11.5px; color: var(--ink-muted);">负责人：林知夏（系统）</span>
+            </div>
+            <h3>主讲 PPT 第 4 页标注识别 F1 为 92.4%，但佐证测试报告第 2 节表格汇总为 93.1%，两处统计剔除了哪些异常片段？</h3>
+            <div class="cite-quote">
+              <span>技术测试报告与对照实验记录.pdf · 第 6 页 表 2-3</span>
+              “剔除环境信噪比低于 8dB 的 3 段课堂录音后，综合 F1 达到 93.1%。”
+            </div>
+            <div class="q-card-foot">
+              <button class="btn" style="height: 30px;">单题进场演练</button>
+              <div style="display: flex; gap: 4px;">
+                <button class="btn btn-ghost" style="height: 30px;">设为首问</button>
+                <button class="btn btn-ghost" style="height: 30px;">分工与要点</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="q-card">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <div style="display: flex; gap: 6px;">
+                <span class="badge">自主研究推演</span>
+                <span class="badge badge-emerald">已解释</span>
+              </div>
+              <span class="num" style="font-size: 11.5px; color: var(--ink-muted);">来源：CSCW 2025 论文对照</span>
+            </div>
+            <h3>当四名组员围绕同一实现细节高密度交锋时，系统如何避免把高建设性的学术争辩误判为消极冲突并强行弹窗打断？</h3>
+            <div class="cite-quote">
+              <span>自主研究简报 #02 · 外部对照依据 ↗</span>
+              “高绩效协作团队在方案收敛前会出现高频反驳，过早干预会显著降低方案创造性。”
+            </div>
+            <div class="q-card-foot">
+              <button class="btn" style="height: 30px;">单题进场演练</button>
+              <div style="display: flex; gap: 4px;">
+                <button class="btn btn-ghost" style="height: 30px;">核对来源 ↗</button>
+                <button class="btn btn-ghost" style="height: 30px;">分工与要点</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="q-card">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <div style="display: flex; gap: 6px;">
+                <span class="badge">赛场字幕原题</span>
+                <span class="badge">未练习</span>
+              </div>
+              <span class="num" style="font-size: 11.5px; color: var(--ink-muted);">国赛实录 · 00:06:18</span>
+            </div>
+            <h3>本地部署在轻薄本 CPU 上同时跑语音转写与立场图谱推理，持续运行 45 分钟的内存占用与发热降频实测数据是多少？</h3>
+            <div class="cite-quote">
+              <span>2025软创国赛B组实录.srt · 00:06:18 ↗</span>
+              “前一句：我们整套推理全部放在端侧运行，不依赖云端算力。”
+            </div>
+            <div class="q-card-foot">
+              <button class="btn" style="height: 30px;">单题进场演练</button>
+              <div style="display: flex; gap: 4px;">
+                <button class="btn btn-ghost" style="height: 30px;">回看原片定位</button>
+                <button class="btn btn-ghost" style="height: 30px;">分工与要点</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+  </main>
+</section>
+
+<!-- =========================================================
+     VIEW 3: 现场答辩与评委质询舞台 (Dark Broadcast Booth — NO judge.png!)
+     ========================================================= -->
+<section data-view="booth" hidden>
+  <div class="booth-screen">
+    <!-- Compact Broadcast Top Bar -->
+    <header class="booth-topbar">
+      <div style="display: flex; align-items: center; gap: 14px;">
+        <span class="rec-tally"><span class="rec-dot"></span>REC · <span class="num">06:42</span></span>
+        <span style="font-size: 13px; color: var(--booth-secondary);">同频 · 小组协作分歧识别助手 <span style="color: var(--booth-muted);" class="num">/ V2 · v2-defense-deck.pptx</span></span>
+      </div>
+
+      <div class="booth-timer-pill">
+        <span style="font-size: 12px; color: var(--booth-secondary); font-weight: 600;">评委质询环节</span>
+        <strong>03:18</strong>
+        <span style="font-size: 11.5px; color: var(--booth-muted);">问答剩余预算</span>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="num" style="font-size: 12px; color: var(--booth-muted); margin-right: 4px;">分片本机实时落盘</span>
+        <button class="booth-btn" title="切换全屏">全屏</button>
+        <button class="booth-btn booth-btn-danger">结束本场答辩</button>
+      </div>
+    </header>
+
+    <!-- Main Stage: 35% Judge Interrogation Dock + 65% Prominent Slide Deck -->
+    <div class="booth-stage-qa">
+      <!-- Sharp Judge Interrogation Dock (Zero AI Portrait!) -->
+      <aside class="judge-dock">
+        <div>
+          <div class="judge-dock-head">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span class="judge-tag">Q2 · 追问深度 1</span>
+              <span class="judge-tag" style="color: #93C5FD; border-color: rgba(59,130,246,0.35);">正在听取团队作答</span>
+            </div>
+            <select class="booth-btn" style="height: 28px; padding: 0 8px; font-size: 11.5px;">
+              <option selected>音色 · 沉稳男声 (云扬)</option>
+              <option>音色 · 严肃专家 (云健)</option>
+              <option>音色 · 清晰女声 (晓晓)</option>
+            </select>
+          </div>
+
+          <!-- Real-Time Neural TTS Audio Spectrum Visualizer -->
+          <div class="waveform-box" style="margin-top: 12px;">
+            <div class="waveform-meta">
+              <span>NEURAL TTS AUDIO MONITOR · 神经语音声波</span>
+              <span class="num">24kHz · 已播报完毕 (04.8s)</span>
+            </div>
+            <div class="waveform-bars" aria-hidden="true">
+              <span style="height: 18%;"></span><span style="height: 32%;"></span><span style="height: 64%;"></span><span style="height: 85%;"></span>
+              <span style="height: 48%;"></span><span style="height: 92%;"></span><span style="height: 70%;"></span><span style="height: 38%;"></span>
+              <span style="height: 26%;"></span><span style="height: 58%;"></span><span style="height: 88%;"></span><span style="height: 96%;"></span>
+              <span style="height: 62%;"></span><span style="height: 40%;"></span><span style="height: 74%;"></span><span style="height: 52%;"></span>
+              <span style="height: 30%;"></span><span style="height: 66%;"></span><span style="height: 82%;"></span><span style="height: 44%;"></span>
+              <span style="height: 24%;"></span><span style="height: 50%;"></span><span style="height: 72%;"></span><span style="height: 36%;"></span>
+              <span style="height: 20%;"></span><span style="height: 28%;"></span><span style="height: 16%;"></span><span style="height: 14%;"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="judge-question-body">
+          <span class="kicker" style="color: var(--booth-muted);">FOLLOW-UP INTERROGATION · 围绕统计口径追问</span>
+          <h1 id="question">你们刚才解释 92.4% 是在 36 组全量课堂语料上测出的，但测试报告排除了低信噪比样本。如果把那 3 组嘈杂教室数据加回分母，真实召回率会掉到多少？</h1>
+          <div class="judge-context-note">
+            提示：右侧幻灯片已保持联动，可直接翻到对应实验页向评委展示数据图表并口头作答。
+          </div>
+        </div>
+
+        <div class="judge-dock-actions">
+          <div style="display: flex; gap: 8px;">
+            <button class="booth-btn">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8"/></svg>
+              重播提问语音
+            </button>
+          </div>
+          <span class="num" style="font-size: 12px; color: var(--booth-muted);">本题已作答 00:46</span>
+        </div>
+      </aside>
+
+      <!-- Prominent 65% Slide Deck View -->
+      <div class="booth-slide-bay">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <span class="num" style="font-size: 12px; color: var(--booth-muted);">LIVE EVIDENCE DECK · 支持键盘 ← → 翻页举证</span>
+          <button class="booth-btn" style="height: 28px; font-size: 12px;">放大材料视图</button>
+        </div>
+
+        <div class="booth-slide-frame">
+          <div class="slide-viewport">
+            <div class="slide-topbar">
+              <span>同频 · 课程项目小组实时讨论分歧检测系统</span>
+              <span class="num">SLIDE 04 / 12 · 对照实验与消融验证</span>
+            </div>
+            <div class="slide-body-grid">
+              <div>
+                <span class="badge" style="margin-bottom: 8px;">核心量化结论</span>
+                <div class="slide-headline">在 36 组真实课程会议语料上，议题内观点冲突识别 F1 达 <span class="num">92.4%</span></div>
+                <ul class="slide-points">
+                  <li>全量样本池（含 <span class="num">3</span> 组高噪讨论室）：精确率 <span class="num">93.8%</span>，召回率 <span class="num">91.0%</span></li>
+                  <li>高噪环境下启用声学前端降噪后，词错率控制在 <span class="num">6.2%</span> 以内</li>
+                  <li>无效打断提醒率较基线下降 <span class="num">35.0%</span>（均值口径）</li>
+                </ul>
+              </div>
+              <div class="slide-metric-box">
+                <div style="display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 600; color: #141413;">
+                  <span>不同信噪比分组召回率表现</span>
+                  <span class="num" style="color: #85837D;">36 组明细</span>
+                </div>
+                <div class="metric-bar-row" style="color: #141413;">
+                  <div style="display: flex; justify-content: space-between;"><span>安静研讨室 (N=24, >18dB)</span><b class="num">94.2%</b></div>
+                  <div class="metric-bar-track"><div class="metric-bar-fill" style="width: 94.2%;"></div></div>
+                </div>
+                <div class="metric-bar-row" style="color: #141413;">
+                  <div style="display: flex; justify-content: space-between;"><span>普通教室 (N=9, 8–18dB)</span><b class="num">89.6%</b></div>
+                  <div class="metric-bar-track"><div class="metric-bar-fill" style="width: 89.6%; background: #575653;"></div></div>
+                </div>
+                <div class="metric-bar-row" style="color: #141413;">
+                  <div style="display: flex; justify-content: space-between;"><span>开放嘈杂区 (N=3, &lt;8dB)</span><b class="num">74.8%</b></div>
+                  <div class="metric-bar-track"><div class="metric-bar-fill" style="width: 74.8%; background: #9A5B13;"></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="slide-footer">
+              <span>2026 软件创新大赛终审汇报</span>
+              <span class="num">v2-defense-deck.pptx · Page 4</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="booth-slide-controls">
+          <!-- Unobtrusive PIP Camera & Mic Level -->
+          <div style="display: flex; align-items: center; gap: 12px;">
+            <div class="pip-camera">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span class="num" style="font-size: 10px; color: #86EFAC;">● CAM + MIC</span>
+                <span style="font-size: 10px; opacity: 0.7;">隐藏</span>
+              </div>
+              <div style="font-size: 11px; color: #E4E6EC;">成员 2 · 林知夏</div>
+              <div style="height: 3px; background: #262932; border-radius: 2px; overflow: hidden;">
+                <div style="width: 68%; height: 100%; background: #22C55E;"></div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <button class="booth-btn">← 上一页</button>
+            <select class="booth-btn num" style="padding: 0 10px;">
+              <option>第 4 页 / 共 12 页</option>
+            </select>
+            <button class="booth-btn">下一页 →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Structured Answer & Team Supplement Controls -->
+    <footer class="booth-answer-bar">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="font-size: 12px; color: var(--booth-muted);">当前作答成员</span>
+        <select class="booth-btn" style="height: 36px;">
+          <option>成员 1 · 陈默（主讲）</option>
+          <option selected>成员 2 · 林知夏（实验与系统）</option>
+        </select>
+      </div>
+
+      <input class="booth-answer-input" value="加回那 3 组低于 8dB 的嘈杂样本后，全量 36 组综合召回率是 91.0%，F1 为 92.4%；开放区单组召回率为 74.8%，已在幻灯片第 4 页列出。">
+
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <button class="booth-btn" style="height: 36px;">记入队友补充</button>
+        <button class="booth-btn" style="height: 36px;">暂不回答</button>
+        <button class="booth-btn booth-btn-primary">完成本题作答</button>
+      </div>
+    </footer>
+  </div>
+</section>
+
+<!-- =========================================================
+     VIEW 4: 时间轴审片复盘室 (Post-Defense Review Room)
+     ========================================================= -->
+<section data-view="review" hidden>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 10v4m4.5-7v10M14 4v16m4.5-11v6"/></svg>
+        </span>
+        答练
+      </div>
+      <nav class="nav-tabs">
+        <button class="nav-tab">项目首页</button>
+        <button class="nav-tab">项目材料</button>
+        <button class="nav-tab">分步准备</button>
+        <button class="nav-tab active">答辩记录</button>
+      </nav>
+      <div class="header-actions">
+        <button class="status-chip"><span class="dot"></span>评委模型 · Codex</button>
+        <select class="select-pill">
+          <option>同频 · 小组协作分歧识别助手</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace-main" style="padding: 12px 0 18px;">
+    <div class="page-head" style="margin-bottom: 10px; padding-bottom: 10px;">
+      <div>
+        <span class="kicker">← 返回答辩记录　/　POST-DEFENSE AUDIT · <span class="num">2026-12-21 15:18 · V2 · 总长 09:42 · 2 人</span></span>
+        <h1 style="font-size: 20px; margin-top: 2px;">答辩审片复盘室</h1>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button class="btn btn-ghost" style="color: var(--signal-rec);">删除场次</button>
+        <button class="btn">导出审片报告 (.txt)</button>
+        <button class="btn btn-primary">使用当前材料完整再练</button>
+      </div>
+    </div>
+
+    <!-- Concise Editorial Executive Verdict Sheet (NO bloated blue gradient banner!) -->
+    <article class="card verdict-sheet">
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span class="kicker" style="color: var(--ink-primary);">AI 分析师复核结论 · 4 轮问答</span>
+          <span class="badge badge-emerald">已核对 3 处原文引文</span>
+          <span class="badge num">有效语速 194 字/分</span>
+        </div>
+        <button class="btn btn-ghost" style="height: 26px; font-size: 12px;">重新运行分析师复核</button>
+      </div>
+      <div class="verdict-summary">
+        低信噪比样本的分母口径已在追问中借助第 4 页图表解释清楚；核心失分点集中在「35% 无效打断降幅受单样本 A08 支配」未给出中位数佐证，且第 3 页系统架构讲解超时 48 秒挤压了现场演示。
+      </div>
+      <div class="finding-strip">
+        <button class="finding-card active">
+          <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
+            <span class="badge badge-amber">材料待补</span>
+            <span class="num" style="font-size: 11.5px; color: var(--ink-muted);">07:15 · Q3 追问</span>
+          </div>
+          <strong style="font-size: 13px; margin-top: 2px;">单样本 A08 翻转 35% 降幅结论，缺中位数与非参检验佐证</strong>
+        </button>
+        <button class="finding-card">
+          <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
+            <span class="badge">篇幅失衡</span>
+            <span class="num" style="font-size: 11.5px; color: var(--ink-muted);">01:40 · 汇报 P3</span>
+          </div>
+          <strong style="font-size: 13px; margin-top: 2px;">双通道架构铺垫耗时 02:18（占总汇报 44%），挤压演示窗口</strong>
+        </button>
+        <button class="finding-card">
+          <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
+            <span class="badge badge-emerald">已解释清楚</span>
+            <span class="num" style="font-size: 11.5px; color: var(--ink-muted);">05:48 · Q2 追问</span>
+          </div>
+          <strong style="font-size: 13px; margin-top: 2px;">明确区分全量 36 组 (92.4%) 与剔除高噪后 (93.1%) 统计口径</strong>
+        </button>
+      </div>
+    </article>
+
+    <!-- Cinema Dual-Monitor Stage + Unified Visual Timeline Scrubber -->
+    <article class="card cinema-review-card">
+      <div class="dual-monitors">
+        <!-- Left Monitor: Recording Video Player -->
+        <div class="monitor-pane">
+          <div class="monitor-head">
+            <span><strong>现场录制回放</strong> · 摄像头 + 麦克风音轨</span>
+            <div style="display: flex; gap: 10px;">
+              <span class="num" style="color: var(--ink-muted);">发言人：陈默 → 林知夏</span>
+              <a href="#" style="color: var(--accent-cobalt); text-decoration: none;">保存录像 (.webm)</a>
+            </div>
+          </div>
+          <div class="video-mock">
+            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11.5px;">
+              <span class="badge" style="background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.18); color: #E4E6EC;">Q3 追问作答片段</span>
+              <span class="num" style="color: #9498A4;">07:15 / 09:42</span>
+            </div>
+            <div class="speaker-silhouette">
+              <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+              <span>双人答辩现场实录画面 · 镜头正脸覆盖稳定</span>
+            </div>
+            <div class="video-controls-bar">
+              <span style="display: inline-flex; align-items: center; gap: 8px;">
+                <strong>▶ 播放本段</strong>
+                <span class="num" style="color: #9498A4;">07:15 – 08:26</span>
+              </span>
+              <span class="num" style="color: #9498A4;">1.0x · HD</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Monitor: Synchronized Slide View -->
+        <div class="monitor-pane">
+          <div class="monitor-head">
+            <span id="page-status"><strong>同步主讲画面</strong> · 本场 <span class="num">V2 / 幻灯片 4 · 共 12 页</span></span>
+            <div style="display: flex; gap: 6px;">
+              <button class="btn" style="height: 24px; padding: 0 8px; font-size: 11.5px;">← 上一页</button>
+              <button class="btn" style="height: 24px; padding: 0 8px; font-size: 11.5px;">下一页 →</button>
+            </div>
+          </div>
+          <div class="slide-viewport" style="padding: 20px 24px;">
+            <div class="slide-topbar">
+              <span>同频 · 课程项目小组实时讨论分歧检测系统</span>
+              <span class="num">SLIDE 04 / 12 · 对照实验与消融验证</span>
+            </div>
+            <div class="slide-body-grid" style="gap: 16px;">
+              <div>
+                <div class="slide-headline" style="font-size: 16.5px;">在 36 组真实课程会议语料上，议题内观点冲突识别 F1 达 <span class="num">92.4%</span></div>
+                <ul class="slide-points" style="font-size: 11.5px; margin-top: 8px;">
+                  <li>相比余弦阈值基线，无效打断提醒率下降 <span class="num">35.0%</span></li>
+                  <li>端到端平均响应延迟 <span class="num">420 ms</span></li>
+                </ul>
+              </div>
+              <div class="slide-metric-box" style="padding: 10px 12px; gap: 7px;">
+                <div class="metric-bar-row" style="font-size: 11px;">
+                  <div style="display: flex; justify-content: space-between;"><span>同频 V2</span><b class="num">92.4%</b></div>
+                  <div class="metric-bar-track"><div class="metric-bar-fill" style="width: 92.4%;"></div></div>
+                </div>
+                <div class="metric-bar-row" style="font-size: 11px;">
+                  <div style="display: flex; justify-content: space-between;"><span>同频 V1</span><b class="num">84.1%</b></div>
+                  <div class="metric-bar-track"><div class="metric-bar-fill" style="width: 84.1%; background: #787670;"></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="slide-footer">
+              <span>随时间轴自动翻页对齐</span>
+              <span class="num">07:15 停留于第 4 页</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Unified Horizontal Multi-Track Timeline -->
+      <div class="timeline-bay">
+        <div class="timeline-ruler">
+          <span>00:00 汇报开始</span>
+          <span>01:40</span>
+          <span>03:58</span>
+          <span>05:02 进入质询</span>
+          <span>07:15 当前定位</span>
+          <span>09:42 结束</span>
+        </div>
+        <div class="timeline-track">
+          <div class="tl-seg" style="width: 17%;"><span>P1-P2 问题定义</span><span class="num">01:40</span></div>
+          <div class="tl-seg" style="width: 24%;"><span>P3 双通道架构</span><span class="num">02:18</span></div>
+          <div class="tl-seg" style="width: 11%;"><span>P4-P6 实验总结</span><span class="num">01:04</span></div>
+          <div class="tl-seg qa" style="width: 14%;"><span>Q1 延迟实测</span></div>
+          <div class="tl-seg qa" style="width: 13%;"><span>Q2 分母口径</span></div>
+          <div class="tl-seg qa active" style="width: 21%;"><span>● Q3 追问：A08 样本敏感性</span><span class="num">07:15</span></div>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div class="timeline-markers">
+            <span class="marker-pill"><i class="marker-tick"></i>6 次翻页节点</span>
+            <span class="marker-pill"><i class="marker-tick cobalt"></i>2 次成员交接 (05:52, 07:20)</span>
+            <span class="marker-pill"><i class="marker-tick amber"></i>1 处长停顿待回听 (07:24 · 4.8s)</span>
+          </div>
+          <button class="btn btn-ghost" style="height: 24px; font-size: 12px;">编辑复盘分段 (拆分 / 合并)</button>
+        </div>
+      </div>
+    </article>
+
+    <!-- Bottom Structured Inspector: Chapter Catalog + Verbatim Cues vs Cited Excerpts -->
+    <div class="review-inspector-grid">
+      <aside class="card chapter-list-card">
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 2px 6px 8px;">
+          <strong style="font-size: 13px;">章节与问答目录 (6)</strong>
+          <span class="num" style="font-size: 11.5px; color: var(--ink-muted);">点击跳转</span>
+        </div>
+        <button class="chapter-btn">
+          <span class="num" style="font-size: 11px; color: var(--ink-muted);">00:00 · 汇报</span>
+          <span style="font-size: 12.5px;">第 1–2 页 · 课程小组讨论痛点</span>
+        </button>
+        <button class="chapter-btn">
+          <span class="num" style="font-size: 11px; color: var(--ink-muted);">01:40 · 汇报</span>
+          <span style="font-size: 12.5px;">第 3 页 · 议题锚点双通道架构</span>
+        </button>
+        <button class="chapter-btn">
+          <span class="num" style="font-size: 11px; color: var(--ink-muted);">05:02 · 问答 Q1</span>
+          <span style="font-size: 12.5px;">端侧推理 420ms 延迟测试硬件环境</span>
+        </button>
+        <button class="chapter-btn">
+          <span class="num" style="font-size: 11px; color: var(--ink-muted);">05:48 · 问答 Q2</span>
+          <span style="font-size: 12.5px;">全量 36 组与测试报告 93.1% 口径差异</span>
+        </button>
+        <button class="chapter-btn active">
+          <span class="num" style="font-size: 11px; color: var(--signal-amber); font-weight: 600;">07:15 · 追加追问 1 · 材料待补</span>
+          <span style="font-size: 12.5px; font-weight: 600;">移去样本 A08 后降幅跌至 21% 的稳定性解释</span>
+        </button>
+      </aside>
+
+      <article class="card inspector-sheet" id="assessment">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="badge badge-amber">材料待补</span>
+            <span class="badge">数据核验追问 · 深度 1</span>
+            <span class="num" style="font-size: 12px; color: var(--ink-muted);">07:15 – 08:26 (耗时 01:11)</span>
+          </div>
+          <div style="display: flex; gap: 6px;">
+            <button class="btn btn-ghost" style="height: 28px;">校对发言与成员</button>
+            <button class="btn btn-ghost" style="height: 28px;">标记误判</button>
+          </div>
+        </div>
+
+        <h3 style="font-size: 16px; margin-top: 8px;">评委追问：移去样本 A08 后无效打断降幅从 35% 跌至 21%，结论是否过度依赖单一极端样本？</h3>
+
+        <div class="comparison-columns">
+          <div class="cue-box">
+            <div style="display: flex; justify-content: space-between; font-size: 11.5px; color: var(--ink-muted); margin-bottom: 6px;">
+              <span><strong>现场逐字发言记录</strong> (本机转录)</span>
+              <span class="num">07:20 · 陈默</span>
+            </div>
+            <p style="font-size: 13px; color: var(--ink-primary); line-height: 1.6;">
+              “A08 那一组是四名同学在期末架构评审时发生了长时间争论，原耗时确实达到了 300 秒……（停顿 4.8 秒）我们后续会再补充更多样本看平均趋势。”
+            </p>
+            <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-hairline); font-size: 12px; color: var(--signal-amber);">
+              <strong>审计缺口：</strong>仅承诺“后续补样本”，未现场给出逐对变化率中位数或 Wilcoxon 符号秩检验结果。
+            </div>
+          </div>
+
+          <div class="evidence-box">
+            <div style="display: flex; justify-content: space-between; font-size: 11.5px; color: var(--ink-muted); margin-bottom: 6px;">
+              <span><strong>关联项目原文与复算证据</strong></span>
+              <span class="num">v2-defense-deck.pptx · P4</span>
+            </div>
+            <p style="font-size: 13px; color: var(--ink-secondary); line-height: 1.6;">
+              原文主张：“无效打断提醒率下降 35.0%。”<br>
+              本机敏感性复算：8 对样本逐对降幅均值为 <span class="num">26.83%</span>，其余 7 对降幅均稳定在 <span class="num">15%–30%</span> 区间（全部正向改善）。
+            </p>
+            <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-hairline); font-size: 12px; color: var(--ink-primary);">
+              <strong>下次作答策略：</strong>直接承认均值受长会议样本拉动，同时指出 8 对样本 100% 呈同向下降，并在 PPT 附注补上中位数（21.5%）。
+            </div>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 4px;">
+          <div style="display: flex; gap: 6px;">
+            <button class="btn" style="height: 30px; font-size: 12px;">跳至关联汇报 (03:58 P4)</button>
+            <button class="btn" style="height: 30px; font-size: 12px;">跳至主问题 Q3 (06:30)</button>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn">换个问法复练</button>
+            <button class="btn btn-primary">针对此题定向重答</button>
+          </div>
+        </div>
+      </article>
+    </div>
+  </main>
+</section>
+
+<!-- Interactive Prototype Switcher (Hidden automatically when ?clean=1 is passed) -->
+<nav class="proto-switcher" aria-label="设计稿画面切换">
+  <button data-go="import">01A 首次导入</button>
+  <button data-go="home">01B 项目工作台</button>
+  <button data-go="prep">02 题库与数据核验</button>
+  <button data-go="booth">03 评委质询导播室</button>
+  <button data-go="review">04 时间轴审片复盘</button>
+</nav>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  if (params.get('clean') === '1') {
+    document.body.classList.add('clean-shot');
+  }
+  const map = {
+    '1': 'import',
+    '1a': 'import',
+    'import': 'import',
+    '1b': 'home',
+    'home': 'home',
+    '2': 'prep',
+    'prep': 'prep',
+    '3': 'booth',
+    'booth': 'booth',
+    '4': 'review',
+    'review': 'review'
+  };
+  function showScreen(key) {
+    const target = map[key] || 'home';
+    document.querySelectorAll('[data-view]').forEach((sec) => {
+      sec.hidden = sec.dataset.view !== target;
+    });
+    document.querySelectorAll('[data-go]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.go === target);
+    });
+    document.body.style.background = target === 'booth' ? '#0C0D10' : '#F7F6F3';
+  }
+  document.querySelectorAll('[data-go]').forEach((btn) => {
+    btn.addEventListener('click', () => showScreen(btn.dataset.go));
+  });
+  showScreen(params.get('screen') || 'home');
+</script>
+</body>
+</html>

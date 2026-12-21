@@ -201,7 +201,16 @@ export async function report({
     <span class="line">${working ? '<span class="busy-spinner"></span>' : ''}<small id="analysis-state" role="status">${esc(notice)}</small>
      ${!working && connection && s.synced ? btn('analyze', '分析师复核', 'link') : ''}</span></div>
     <h2>${esc(issueText(s, findings, m))}</h2>
-    <div class="problems">${findings.map((f, i) => btn('locate-issue', `<span>${clock(f.at)}　${statusTitle(f.type)}</span><strong>${esc(f.title)}</strong>${icon('arrow')}`, 'problem', i)).join('')}</div>
+    <div class="problems">${findings
+      .map((f, i) =>
+        btn(
+          'locate-issue',
+          `<span class="problem-meta">${tag(statusTitle(f.type), f.type === 'project' ? 'amber' : f.type === 'resolved' ? 'emerald' : '')}<i>${clock(f.at)}</i></span><strong>${esc(f.title)}</strong>${icon('arrow')}`,
+          'problem',
+          i,
+        ),
+      )
+      .join('')}</div>
     </article>
     ${
       s.target && s.target.mode !== 'full'
@@ -214,8 +223,27 @@ export async function report({
     ${oldUrl && url ? btn('compare', '从对应片段开始对比', 'soft') : ''}</article>`
         : ''
     }
-    <div class="review-layout" id="replay">
-      <article class="catalog"><h3>章节与问答</h3><div class="catalog-list">${clips()
+    <article class="cinema-stage" id="replay">
+      <div class="dual-monitors">
+       <div class="monitor"><div class="monitor-head"><b>现场录制回放</b><span class="line">${url ? btn('play-segment', icon('play') + '播放本段', 'soft') : ''}${url ? btn('save-video', '保存录像', 'link') : ''}</span></div>
+        <div id="playback">${player('player', url, s)}</div><small id="media-warning" role="status"></small></div>
+       <div class="monitor"><div class="monitor-head review-page"><small id="page-status"></small><span class="line">${ib('prev-page', '上一页', 'left')}${ib('next-page', '下一页', 'right')}</span></div>
+        <div id="review-slide"></div></div>
+      </div>
+      <div class="timeline-bay">
+       <div class="timeline-ruler"><span>00:00 开始</span>${s.qaAt != null ? `<span>${clock(s.qaAt)} 进入问答</span>` : ''}<span>${clock(s.duration)} 结束</span></div>
+       <div class="timeline-track">${clips()
+         .map(
+           (c, i) =>
+             `<button type="button" class="tl-seg ${c.kind} ${i === index ? 'active' : ''}" data-op="locate" data-key="${i}" style="flex: ${Math.max(1, c.to - c.from)} 1 0%" title="${esc(c.name)}"><span>${esc(c.name)}</span></button>`,
+         )
+         .join('')}</div>
+       <div class="timeline-foot"><div class="timeline-markers"><span><i></i>${Math.max(0, s.pages.length - 1)} 次翻页</span><span class="cobalt"><i></i>${m.handoffs.length} 次成员交接</span><span class="amber"><i></i>${m.pauses.length} 处发言间隔</span></div>
+        ${btn('change-section', icon('edit') + '编辑分段', 'link')}</div>
+      </div>
+    </article>
+    <div class="review-inspector">
+      <article class="catalog"><h3>章节与问答目录</h3><div class="catalog-list">${clips()
         .map((c, i) =>
           btn(
             'locate',
@@ -225,13 +253,6 @@ export async function report({
           ),
         )
         .join('')}</div></article>
-      <div class="video-column"><article>
-      <div id="playback">${player('player', url, s)}</div><small id="media-warning" role="status"></small>
-      <div class="line between wrap"><div class="line">${url ? btn('play-segment', icon('play') + '播放本段', 'soft') : ''}${btn('change-section', icon('edit') + '编辑分段', 'link')}</div>
-      ${url ? btn('save-video', '保存录像', 'link') : ''}</div>
-      <div class="line between review-page"><small id="page-status"></small><div class="line">${ib('prev-page', '上一页', 'left')}${ib('next-page', '下一页', 'right')}</div></div>
-      <div id="review-slide"></div>
-      </article></div>
       <article id="assessment"></article>
     </div>
     ${
@@ -378,6 +399,7 @@ export async function report({
       return
     }
     document.querySelectorAll('.chapter').forEach((el, i) => el.classList.toggle('active', i === index))
+    document.querySelectorAll('.tl-seg').forEach((el, i) => el.classList.toggle('active', i === index))
     const qa = t.kind === 'qa'
     const findings = foundFor(t.id)
     const finding = findings[0]
@@ -394,44 +416,50 @@ export async function report({
     const trace = t.item?.case,
       following = nextClip(trace)
     const qOrigin = qa ? (t.parent ? '追加追问' : t.item.origin || t.item.tag) : '汇报'
-    $('assessment').innerHTML = `<div class="line between"><b>${esc(qOrigin)}　${clock(clip.from)}</b>
-    ${btn('correct', '校对', 'link')}</div>
+    $('assessment').innerHTML = `<div class="line between wrap"><b>${esc(qOrigin)}　${clock(clip.from)}</b>
+    ${btn('correct', '校对发言与成员', 'link')}</div>
     ${clip.ids.length > 1 ? `<select id="merged-parts" aria-label="合并片段内选择">${clip.ids.map((id, i) => opt(i, s.segments.find((x) => x.id === id).title, selection)).join('')}</select>` : ''}
     <h3>${esc(t.title)}</h3>
     ${t.unanswered ? '<small>结束前已提问，未提交作答。</small>' : ''}
     ${qa ? `<small>提问原因　${esc(t.reason || '核对项目陈述')}</small>` : ''}
-    <div class="spoken">${cues.map((c) => btn('seek', `<small>${clock(c.at)}　${esc(c.who)} · ${c.source === 'asr' ? '本机转录' : c.source === 'edited' ? '已校对' : '输入'}</small>${esc(c.text)}`, 'cue', c.at)).join('') || '<p>没有可读转写，点击“校对”可补充。</p>'}</div>
-    ${qa ? `<div class="line wrap">${tag(s.flags[t.id] || statusTitle(finding?.type || t.judgment?.status))}${t.parent ? tag('追问 ' + t.depth, 'neutral') : ''}</div>` : ''}
-    ${trace ? btn('case-source', esc(sourceTag(trace)) + ' ↗', 'link') : ''}
-    ${
-      trace?.after
-        ? `<details><summary>同题对照</summary>
+    <div class="comparison">
+     <div class="compare-block"><small class="kicker">现场逐字发言</small>
+      <div class="spoken">${cues.map((c) => btn('seek', `<small>${clock(c.at)}　${esc(c.who)} · ${c.source === 'asr' ? '本机转录' : c.source === 'edited' ? '已校对' : '输入'}</small>${esc(c.text)}`, 'cue', c.at)).join('') || '<p>没有可读转写，点击“校对”可补充。</p>'}</div>
+     </div>
+     <div class="compare-block"><small class="kicker">原文依据与下次改进</small>
+      ${qa ? `<div class="line wrap">${tag(s.flags[t.id] || statusTitle(finding?.type || t.judgment?.status), s.flags[t.id] ? '' : finding?.type === 'project' || t.judgment?.status === 'project' ? 'amber' : finding?.type === 'resolved' || t.judgment?.status === 'resolved' ? 'emerald' : '')}${t.parent ? tag('追问 ' + t.depth, 'neutral') : ''}</div>` : ''}
+      ${trace ? btn('case-source', esc(sourceTag(trace)) + ' ↗', 'link') : ''}
+      ${
+        trace?.after
+          ? `<details><summary>同题对照</summary>
       <p>原片相邻发言　${esc(trace.after)}</p><small>相邻发言供对照，不能直接认定为正确回答。</small>
       ${following ? `<p>下一条提问　${esc(following.q)}</p>${btn('clip-next', '练习下一问', 'soft')}` : ''}</details>`
-        : ''
-    }
-    ${t.item?.a ? `<details><summary>核对历史回答</summary><p>${esc(t.item.a)}</p></details>` : ''}
-    ${
-      findings.length > 1
-        ? `<div class="line wrap">${findings
-            .slice(1)
-            .map((f) => btn('other-finding', '也看看 · ' + statusTitle(f.type), 'link', issueKey(f)))
-            .join('')}</div>`
-        : ''
-    }
-    ${
-      finding
-        ? `<h3>${esc(finding.title)}</h3><p>${esc(finding.impact)}</p><p><b>下一次　</b>${esc(finding.action)}</p>`
-        : qa
-          ? `<p>${esc(t.judgment?.reason || '还需要回听。')}</p>`
           : ''
-    }
-    ${[relevant, qa ? t.item.other : null]
-      .filter((x) => x?.quote)
-      .map(
-        (ref) => `<div class="cite"><span>${esc(ref.file)} · ${esc(ref.loc)}</span>${esc(ref.quote)}</div>`,
-      )
-      .join('')}
+      }
+      ${t.item?.a ? `<details><summary>核对历史回答</summary><p>${esc(t.item.a)}</p></details>` : ''}
+      ${
+        findings.length > 1
+          ? `<div class="line wrap">${findings
+              .slice(1)
+              .map((f) => btn('other-finding', '也看看 · ' + statusTitle(f.type), 'link', issueKey(f)))
+              .join('')}</div>`
+          : ''
+      }
+      ${
+        finding
+          ? `<h3>${esc(finding.title)}</h3><p>${esc(finding.impact)}</p><p><b>下一次　</b>${esc(finding.action)}</p>`
+          : qa
+            ? `<p>${esc(t.judgment?.reason || '还需要回听。')}</p>`
+            : ''
+      }
+      ${[relevant, qa ? t.item.other : null]
+        .filter((x) => x?.quote)
+        .map(
+          (ref) => `<div class="cite"><span>${esc(ref.file)} · ${esc(ref.loc)}</span>${esc(ref.quote)}</div>`,
+        )
+        .join('')}
+     </div>
+    </div>
     ${
       qa
         ? `<div class="line wrap evidence-buttons">
@@ -471,13 +499,13 @@ export async function report({
         notice = 'AI 分析师正在核实本场记录…'
         draw()
         const m = metrics()
+        // Segments corrected since the last full analysis (older records kept a single dirtyId).
+        const dirty = [...new Set([...(s.dirty || []), ...(s.dirtyId ? [s.dirtyId] : [])])]
+        const dirtyMains = new Set(
+          s.segments.filter((c) => dirty.includes(c.id) && c.main).map((c) => c.main),
+        )
         const segments = s.segments
-          .filter(
-            (c) =>
-              !s.dirtyId ||
-              s.dirtyId === c.id ||
-              (c.main && c.main === s.segments.find((x) => x.id === s.dirtyId)?.main),
-          )
+          .filter((c) => !dirty.length || dirty.includes(c.id) || dirtyMains.has(c.main))
           .map((c) => ({
             id: c.id,
             question: c.q,
@@ -507,13 +535,15 @@ export async function report({
             f.quote?.length >= 5 &&
             segments.some((c) => c.id === f.segment && norm(c.text).includes(norm(f.quote))),
         )
-        if (s.dirtyId && s.analysis) {
+        // A partial pass only patches findings; without a prior full report everything is rebuilt.
+        if (dirty.length && s.analysis) {
           s.analysis.findings = [
             ...s.analysis.findings.filter((f) => !segments.some((x) => x.id === f.segment)),
             ...matches,
           ]
         } else s.analysis = { summary: result.summary, findings: matches }
-        s.dirtyId = null
+        s.dirty = []
+        delete s.dirtyId
         notice = matches.length
           ? '已核对 ' + matches.length + ' 处引文。'
           : '分析师未返回可核对的发现，保留本地线索。'
@@ -745,7 +775,8 @@ export async function report({
             if (x.kind === 'qa' && x.main === t.main) x.judgment = evaluateAnswer(x, s.segments.slice(0, i))
           })
           s.revision++
-          s.dirtyId = t.id
+          s.dirty = [...new Set([...(s.dirty || []), ...(s.dirtyId ? [s.dirtyId] : []), t.id])]
+          delete s.dirtyId
           s.corrected = true
           await persist()
           draw()
