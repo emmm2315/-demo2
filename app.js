@@ -1,1098 +1,1274 @@
-import { assignAudit, openAudit, getAuditQuestion, summaryText, trialChallenge } from './audit-ui.mjs'
 import {
-  openWatch,
-  viewOrigin,
-  makeCaseQuestion,
-  detailButton,
-  markPracticed,
-  sourceTag,
-  nextClip,
-} from './watch-ui.mjs'
-import { rankSources } from './watch.mjs'
+  $,
+  esc,
+  btn,
+  ib,
+  icon,
+  actions,
+  opt,
+  tag,
+  date,
+  clock,
+  slide,
+  download,
+  toast,
+  modal,
+  closeModal,
+} from './ui.mjs'
+import {
+  list,
+  get,
+  put,
+  uid,
+  version,
+  latestById,
+  parseFile,
+  buildVersion,
+  importVersions,
+  saveVersion,
+  docsFor,
+  fileBlocks,
+  materialText,
+  sessionsFor,
+  eraseTake,
+  eraseProject,
+  flushDeletes,
+} from './library.mjs'
 import { researchLab } from './research/research.mjs'
+import { openWatch, viewOrigin, makeCaseQuestion, markPracticed } from './watch-ui.mjs'
+import { excerpts, makeBank, mergeModelQuestions } from './evidence.mjs'
+import { openAudit, assignAudit, readAudit } from './audit-ui.mjs'
 import {
-  textBlocks,
-  excerpts,
-  makeBank,
-  mergeModelQuestions,
-  firstQuestion,
-  nextQuestion,
-  assess,
-} from './evidence.mjs'
+  scenarios,
+  projectSummary,
+  timingSuggestion,
+  materialBank,
+  parseHistory,
+  queueFor,
+  questionGroups,
+  questionState,
+  norm,
+} from './logic.mjs'
+import { inSession, preview, syncTake } from './live.mjs'
+import { report, closeReview } from './review.mjs'
 
-const $ = (id) => document.getElementById(id)
-const esc = (s) =>
-  String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
-const chars = (s) => s.replace(/[^\p{L}\p{N}]/gu, '').length
-const contests = {
-  软件创新大赛: ['技术创新', '系统可靠性', '应用价值'],
-  中国国际大学生创新大赛: ['市场需求', '商业模式', '团队执行'],
-  挑战杯: ['研究创新', '实证方法', '社会价值'],
-  大学生创新创业训练计划: ['研究目标', '可行性', '阶段成果'],
-  课程汇报: ['知识应用', '实现过程', '实验结果'],
-}
-let material,
-  contest,
-  focus,
-  items,
-  judge,
-  limit,
-  rounds,
-  log,
-  begin,
-  tick,
-  rec,
-  stream,
-  ctx,
-  frame,
-  quiet = 0,
-  last = 0,
-  pauses = 0,
-  voiced = 0,
-  heard = 0
-const warn = (s) => ($('notice').textContent = s)
-let screen = 0,
-  requesting = false,
-  dossier = '',
-  chosen = []
-let blocks = [],
-  original = '',
-  trainingBlocks = [],
-  uploading = false,
-  selected = 0,
-  refList = []
-let connection = null,
-  bankRows = [],
-  materialName = '',
-  checkVersion = 0
-const stages = [
-  [0, 'setup', '提交材料'],
-  ['connect', 'connect', '接入模型'],
-  [1, 'bank', '选题'],
-  [2, 'room', '答辩'],
-  [3, 'report', '复盘'],
+const main = $('main'),
+  tools = $('tools')
+let project = null,
+  projects = [],
+  docs = [],
+  sessions = [],
+  tab = 'home',
+  sub = 'check',
+  pendingFiles = [],
+  draft = '',
+  entryMode = 'file'
+let chosen = '',
+  settingsConnection = null,
+  capabilities = { asr: false, vision: false },
+  updating = false
+let pickerHandler = null,
+  showResearch,
+  filter = 'all',
+  currentMaterial = null
+const current = () => version(project)
+const bank = () => materialBank(project, docs, current())
+const connectionName = () =>
+  !settingsConnection ? '本地规则' : settingsConnection.kind === 'codex' ? 'Codex' : '兼容 API'
+const projectKey = 'dal-current-project'
+const nav = [
+  ['home', '项目首页'],
+  ['files', '项目材料'],
+  ['prep', '分步准备'],
+  ['records', '答辩记录'],
 ]
-const extras = $('extras')
-function page(n) {
-  const current = stages.findIndex(([step]) => step === n)
-  screen = n
-  $('mode').hidden = n === 0 || n === 'connect'
-  if (!$('mode').hidden)
-    $('mode').textContent = connection
-      ? connection.kind === 'codex'
-        ? 'Codex 训练'
-        : 'API 训练'
-      : '本地规则'
-  for (const [step, id] of stages) $(id).hidden = step !== n
-  document.querySelector('nav').innerHTML = stages
-    .map(([step, _, label], i) => {
-      const canReturn = i < current && !(step === 2 && n === 3)
-      return `<button type="button" ${canReturn ? '' : 'disabled'} data-page="${step}" class="${i <= current ? 'active' : ''}" ${i === current ? 'aria-current="step"' : ''}><b>${i < current ? '✓' : i + 1}</b>${label}</button>`
-    })
-    .join('<hr>')
-  scrollTo(0, 0)
-}
-function resetTraining() {
-  clearInterval(tick)
-  stopMic()
-  window.speechSynthesis?.cancel()
-  connection = null
-  $('api-key').value = ''
-  log = []
-  items = []
-  bankRows = []
-  refList = []
-  extras.hidden = true
-  $('setup').after(extras)
-  $('bank').replaceChildren()
-  for (const section of ['room', 'report']) $(section).replaceChildren()
-}
-function editMaterial() {
-  if (requesting || uploading) return
-  checkVersion++
-  resetTraining()
-  warn('')
-  page(0)
-  update()
-  $('material-title').focus({ preventScroll: true })
-}
-document.querySelector('nav').onclick = (e) => {
-  const el = e.target.closest('button[data-page]')
-  if (!el || el.disabled || requesting || uploading) return
-  if (screen === 2) {
-    if (!confirm('退出当前训练？本轮作答会清空。')) return
-    clearInterval(tick)
-    stopMic()
-    window.speechSynthesis?.cancel()
-  }
-  warn('')
-  if (el.dataset.page === '0') return editMaterial()
-  if (el.dataset.page === 'connect') return connectModel()
-  page(+el.dataset.page)
-}
-$('help').onclick = () => $('helper').showModal()
-$('dismiss').onclick = () => $('helper').close()
-$('contest').innerHTML = Object.keys(contests)
-  .map((s) => `<option>${s}</option>`)
-  .join('')
-$('contest').onchange = () =>
-  ($('focus').innerHTML = contests[$('contest').value].map((s) => `<span>${s}</span>`).join(''))
-$('contest').onchange()
-page(0)
-
-function syncOptions() {
-  const kind = document.querySelector('[name=provider]:checked')?.value
-  const manual = kind === 'manual'
-  $('manual-fields').hidden = !manual
-  for (const el of $('manual-fields').querySelectorAll('input')) {
-    el.disabled = !manual
-    el.required = manual
-  }
-  $('data-note').textContent =
-    `确认后，${kind === 'codex' ? 'Codex ' : '所选服务'}会收到正文前 16000 字、引用片段和后续作答。请先移除敏感信息。`
-}
-function showOptions(config) {
-  const entries = []
-  if (config.codex === 'ready') entries.push(['codex', '本机 Codex', '已登录，使用当前账号的模型额度。'])
-  if (config.configured)
-    entries.push(['configured', '已配置的模型', config.configured.model + ' · ' + config.configured.host])
-  entries.push(['manual', '兼容 API', '使用自己的接口地址、模型名称和密钥。'])
-  $('provider-options').innerHTML = entries
-    .map(
-      ([id, text, note], i) =>
-        `<label class="provider"><input type="radio" name="provider" value="${id}" ${i === 0 ? 'checked' : ''}><span><b>${text}</b><small>${esc(note)}</small></span></label>`,
+const names = ['材料核对', '讲解提纲', '篇幅安排', '问答练习']
+const blocks = () => fileBlocks(docs)
+const text = () => materialText(docs)
+const navBtns = () =>
+  nav
+    .map(([id, label]) =>
+      btn('nav', label, tab === id ? 'tab selected' : 'tab', id, tab === id ? 'aria-current="page"' : ''),
     )
     .join('')
-  $('detect-status').textContent =
-    config.codex === 'login'
-      ? '本机 Codex 尚未登录。登录后可以返回此步重新检测。'
-      : entries.length === 1
-        ? '未检测到已配置的模型。可填入自己的兼容接口。'
-        : ''
-  $('provider-form').hidden = false
-  syncOptions()
+const primaryAction = () => btn('direct', icon('play') + '直接答辩', 'primary start-btn', '', 'id="direct"')
+const initialLabel = () => (pendingFiles.length ? pendingFiles.map((x) => x.name).join('、') : '')
+const materialSize = (s) => s.replace(/\s/g, '').length
+const sessionTitle = (s) =>
+  s.target?.mode === 'chapter' ? '章节重讲' : s.target?.mode === 'answer' ? '问答重答' : '完整答辩'
+const sessionBrief = (s) => `${date(s.created)} · V${s.versionNumber} · ${clock(s.duration ?? s.lastChunk)}`
+
+async function save() {
+  project.updated = Date.now()
+  await put('projects', project)
 }
-$('provider-options').onchange = syncOptions
-async function connectModel() {
-  if (requesting || uploading) return
-  const raw = $('source').value
-  if (chars(raw) < 10 || !excerpts(currentBlocks()).length) {
-    warn('请先添加能描述项目的材料，至少 10 个文字或数字。')
+async function loadProject(id) {
+  const p = await get('projects', id)
+  if (!p) throw Error('找不到这个项目。')
+  if (project?.id !== id) settingsConnection = null
+  project = p
+  localStorage.setItem(projectKey, id)
+  docs = await docsFor(current())
+  sessions = await sessionsFor(project)
+  chosen = ''
+  filter = 'all'
+  sub = 'check'
+  assignAudit(current().audit)
+  showResearch ??= createResearch()
+}
+async function init() {
+  try {
+    projects = (await list('projects')).sort((a, b) => b.updated - a.updated)
+    if (projects.length)
+      await loadProject(projects.find((p) => p.id === localStorage.getItem(projectKey))?.id || projects[0].id)
+    render()
+    refreshStorage()
+    window.addEventListener('online', refreshStorage)
+  } catch (e) {
+    main.innerHTML = `<h1>无法打开项目</h1><p>${esc(e.message)}</p>${btn('reload', '重新加载', 'primary')}`
+  }
+}
+async function refreshStorage() {
+  await flushDeletes()
+  for (const s of await list('sessions')) {
+    if (s.confirmed && !s.synced) {
+      try {
+        await syncTake(s)
+        const active = sessions.find((x) => x.id === s.id)
+        if (active) {
+          active.synced = s.synced
+          active.missing = s.missing
+        }
+        if (s.synced && currentMaterial?.id === s.id && tab === 'review') {
+          currentMaterial.synced = true
+          $('sync-notice')?.remove()
+          toast('录制分片已完成本机同步。')
+        }
+      } catch {}
+    }
+  }
+}
+async function backHome() {
+  await loadProject(project.id)
+  go('home')
+}
+function go(which, part) {
+  tab = which
+  if (part) sub = part
+  render()
+}
+function header() {
+  $('navigation').innerHTML = project ? navBtns() : ''
+  $('account').innerHTML = project
+    ? `<button type="button" class="status-button" data-op="model" title="配置训练模型">${icon('settings')}${connectionName()}</button>
+   <select id="project-picker" aria-label="切换项目">${projects.map((p) => opt(p.id, p.title, project.id)).join('')}<option value="__new">＋ 新建项目</option></select>`
+    : btn('help', '使用说明', 'link')
+  if ($('project-picker'))
+    $('project-picker').onchange = async (e) => {
+      if (e.target.value === '__new') {
+        e.target.value = project.id
+        go('new')
+        return
+      }
+      await loadProject(e.target.value)
+      go('home')
+    }
+}
+function render(reset = true) {
+  closeReview()
+  if (tools.parentNode !== document.body) document.body.append(tools)
+  tools.hidden = true
+  header()
+  if (reset) scrollTo(0, 0)
+  if (!project || tab === 'new') {
+    newProject()
     return
   }
-  resetTraining()
-  material = raw.trim()
-  trainingBlocks = currentBlocks()
-  contest = $('contest').value
-  focus = contests[contest]
-  const version = ++checkVersion
-  warn('')
-  page('connect')
-  $('connect-title').focus({ preventScroll: true })
-  $('project-size').textContent = `${contest} · ${chars(material)} 字 · ${trainingBlocks.length} 处引文定位`
-  $('file-summary').textContent =
-    materialName && raw === original ? materialName : materialName ? '已编辑的项目材料' : '粘贴的项目介绍'
-  $('provider-form').hidden = true
-  $('detect-status').textContent = '正在检查本机的接入方式…'
-  try {
-    const res = await fetch('/config', { cache: 'no-store', signal: AbortSignal.timeout(8500) })
-    if (!res.ok) throw Error()
-    const config = await res.json()
-    if (screen === 'connect' && checkVersion === version) showOptions(config)
-  } catch {
-    if (screen === 'connect' && checkVersion === version) {
-      $('detect-status').textContent = '模型服务无响应，请检查本机服务后重试。'
-      warn('未发送材料。可以返回上一步重试，或选择本地规则。')
+  if (tab === 'home') home()
+  else if (tab === 'files') files()
+  else if (tab === 'prep') prep()
+  else if (tab === 'records') records()
+  else if (tab === 'review') openReport(currentMaterial)
+}
+function newProject() {
+  main.innerHTML = `<div class="first">
+ <div class="new-project"><div class="new-head">
+ ${project ? btn('nav', icon('back') + '返回项目', 'link', 'home') : '<small class="kicker">项目答辩陪练</small>'}
+ <h1>先添加你的项目材料</h1>
+ <p>上传一次，之后可以直接答辩，也可以分步准备。</p></div>
+ <div class="switch">${btn('entry', '上传文件', entryMode === 'file' ? 'selected' : '', 'file')}${btn('entry', '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text')}</div>
+ ${
+   entryMode === 'file'
+     ? `<button class="drop" id="drop" data-op="new-file">
+  <span class="upload-icon">${icon('upload')}</span><b>${pendingFiles.length ? esc(initialLabel()) : '拖入文件或点击选择'}</b>
+  <small>${pendingFiles.length ? '点击更换 · 已选 ' + pendingFiles.length + ' 份' : 'PPTX、PDF、DOCX、TXT、MD · 每份不超过 15 MB'}</small></button>`
+     : `<textarea id="source" rows="6" maxlength="500000" aria-label="项目材料" placeholder="简要介绍项目目标、方案和验证结果。">${esc(draft)}</textarea>`
+ }
+ <div class="pair">
+ <label>项目名称<input id="project-name" maxlength="60" placeholder="默认沿用文件名"></label>
+ <label>答辩场景<select id="contest">${Object.keys(scenarios)
+   .map((x) => opt(x, x))
+   .join('')}</select></label></div>
+ <div role="status" id="import-status"></div>
+ <button class="primary wide" data-op="create" id="create">创建项目　→</button>
+ <small class="under">先在本机解析，创建后再选择是否接入模型。</small></div>
+ <aside class="poster"><img src="studio.png" alt=""><div><h2>把一次答辩完整练下来</h2><p>连续汇报，现场问答，结束后回到关键片段重练。</p></div></aside>
+ </div>`
+  function state() {
+    $('create').disabled = entryMode === 'file' ? !pendingFiles.length : materialSize(draft) < 10
+  }
+  state()
+  if ($('source'))
+    $('source').oninput = (e) => {
+      draft = e.target.value
+      state()
+    }
+  if ($('drop')) {
+    $('drop').ondragover = (e) => {
+      e.preventDefault()
+      $('drop').classList.add('hover')
+    }
+    $('drop').ondragleave = () => $('drop').classList.remove('hover')
+    $('drop').ondrop = (e) => {
+      e.preventDefault()
+      selectFiles([...e.dataTransfer.files])
     }
   }
 }
-$('advance').onclick = connectModel
-$('edit-material').onclick = editMaterial
-$('provider-form').onsubmit = (e) => {
-  e.preventDefault()
-  const kind = document.querySelector('[name=provider]:checked')?.value
-  if (!kind) return
-  let options = { kind }
-  if (kind === 'manual') {
-    const endpoint = $('api-url').value.trim()
-    let u
+function pick(fn, accept = '.pptx,.pdf,.docx,.txt,.md') {
+  pickerHandler = fn
+  $('file').accept = accept
+  $('file').value = ''
+  $('file').click()
+}
+$('file').onchange = async (e) => {
+  const files = [...e.target.files]
+  e.target.value = ''
+  const callback = pickerHandler || (!project || tab === 'new' ? selectFiles : null)
+  pickerHandler = null
+  if (files.length && callback)
     try {
-      u = new URL(endpoint)
-    } catch {
-      return warn('请填写完整的兼容接口地址。')
+      await callback(files)
+    } catch (err) {
+      toast(err.message, 6500)
     }
-    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
-    if (
-      (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) ||
-      u.username ||
-      u.password ||
-      u.search ||
-      u.hash
-    )
-      return warn('请用 HTTPS 接口或本机地址，不要在地址里包含凭据和参数。')
-    options = { kind, url: endpoint, model: $('api-name').value.trim(), key: $('api-key').value.trim() }
-    if (!options.key || !options.model) return warn('请填写模型名称和密钥。')
+}
+function selectFiles(files) {
+  if (updating) return
+  if (files.length > 8 || files.some((f) => f.size > 15000000))
+    return toast('一次最多 8 份，单份不能超过 15 MB。')
+  const name = $('project-name').value,
+    contest = $('contest').value
+  pendingFiles = files
+  newProject()
+  $('project-name').value = name
+  $('contest').value = contest
+}
+async function importFiles(files, create = null) {
+  if (updating || !files.length) return
+  if (files.length > 8) throw Error('请分批补充材料，每次最多 8 份。')
+  updating = true
+  const target = create || project
+  const prior = create ? [] : docs
+  const added = [],
+    failed = []
+  const message = $('import-status')
+  const busy = message?.closest('.new-project')
+  const progress = (t) => {
+    if (message) message.textContent = t
   }
-  generateBank(options)
-}
-$('offline').onclick = () => generateBank(null)
-
-function sourceMode(paste, focus = true) {
-  $('source').hidden = !paste
-  $('drop').hidden = paste
-  $('from-file').setAttribute('aria-pressed', String(!paste))
-  $('paste').setAttribute('aria-pressed', String(paste))
-  update()
-  if (paste && focus) $('source').focus()
-}
-function currentBlocks() {
-  const raw = $('source').value
-  return raw === original && blocks.length ? blocks : textBlocks(raw, blocks.length ? '编辑稿' : '粘贴材料')
-}
-
-function includeCase(x) {
-  if (![1, 3].includes(screen) || !material || !bankRows.length) return false
-  if (
-    chosen.length >= 8 &&
-    !chosen.some((item) => item.id === x.case.id) &&
-    !confirm('最多选 8 条，继续会替换最早选入的题目。是否继续？')
-  )
-    return false
-  chosen = [x.case, ...chosen.filter((item) => item.id !== x.case.id)].slice(0, 8)
-  refreshBank('case')
-  warn('已加入题库并设为首问。')
-}
-$('observe').onclick = () => {
-  if (screen === 1 && !requesting) openWatch(excerpts(trainingBlocks), includeCase)
-}
-function projectReference(item, parts) {
-  if (!item.anchor) return rankSources([item], parts)[0]?.ref
-  return (
-    parts.find((p) => p.quote.replace(/\s+/g, ' ').includes(item.anchor)) ||
-    parts.find((p) => item.anchor.includes(p.quote.replace(/\s+/g, ' ')) && p.quote.length >= 6)
-  )
-}
-const openStudy = researchLab({
-  scope: () => 'defense',
-  accent: '#294dea',
-  material: () => (screen === 0 ? $('source').value : material),
-  example: '例如，研究同类产品怎么证明效果，找出我们的演示和验证还缺什么。',
-  actionLabel: '加入题库并设为首问',
-  mark: (value) => {
-    $('research').textContent = value ? '研究 · ' + value : '自主研究'
-    $('research').classList.toggle('flagged', !!value)
-  },
-  apply: (f, job) => {
-    const item = {
-      id: job.id + ':' + f.block + ':' + f.question,
-      research: true,
-      label: f.title,
-      publisher: f.publisher,
-      url: f.url,
-      note: f.quote,
-      q: f.question,
-      hint: f.hint + ' ' + f.test,
-      anchor: f.project_quote,
-      tags: f.title,
-      action: f.action,
-      originLevel: f.level,
-      at: f.at,
+  document.body.classList.add('parsing')
+  if (busy) busy.setAttribute('aria-busy', 'true')
+  try {
+    for (const [i, f] of files.entries()) {
+      progress(
+        `正在解析 ${i + 1}/${files.length} · ${f.name}${f.name.toLowerCase().endsWith('.pptx') ? '，正在生成幻灯片预览…' : ''}`,
+      )
+      try {
+        const doc = await parseFile(f, [...prior, ...added])
+        if (!added.some((a) => a.hash === doc.hash)) added.push(doc)
+      } catch (err) {
+        failed.push(f.name + '：' + err.message)
+      }
     }
-    const parts = excerpts(screen === 0 ? currentBlocks() : trainingBlocks)
-    return includeCase(makeCaseQuestion(item, projectReference(item, parts)))
-  },
-})
-
-$('research').onclick = () => {
-  if (screen === 1 && !requesting) openStudy()
+    if (create && !added.length) {
+      progress(failed.join('　'))
+      return
+    }
+    if (added.length) {
+      const versions = importVersions(target, prior, added)
+      if (versions.length) await saveVersion(target, versions, added)
+      else if (!failed.length) toast('这些材料的内容没有变化。')
+    }
+    if (failed.length) {
+      target.broken = failed.join('　')
+      await put('projects', target)
+    }
+    projects = (await list('projects')).sort((a, b) => b.updated - a.updated)
+    await loadProject(target.id)
+    pendingFiles = []
+    draft = ''
+    go('home')
+    if (failed.length) brokenPrompt(!!create)
+    else if (create) modelModal()
+    else toast(`当前版本 V${current().number}。旧版记录仍可回看。`)
+  } finally {
+    updating = false
+    document.body.classList.remove('parsing')
+    busy?.removeAttribute('aria-busy')
+  }
 }
-$('from-file').onclick = () => sourceMode(false)
-$('paste').onclick = $('view-source').onclick = () => sourceMode(true)
+function brokenPrompt(first = false) {
+  modal(
+    '有材料未能读取',
+    `<p>${esc(project.broken)}</p><p>可继续使用以下已读取材料，也可以取消后重新上传。</p><label>本场使用<select name="id">${docs.map((d) => opt(d.id, d.name, current().deck)).join('')}</select></label>`,
+    async ({ id }) => {
+      project.broken = null
+      if (id !== current().deck) await switchDeck(id)
+      else {
+        await save()
+        render()
+      }
+      if (first === true) modelModal()
+    },
+    '确认使用',
+  )
+}
+async function switchDeck(id) {
+  const selected = await get('documents', id)
+  if (!selected) throw Error('这个文件不可用，请重新上传。')
+  const cleaned = docs.filter((d) => d.id !== selected.id && d.name !== selected.name)
+  const v = buildVersion(project, cleaned, [selected], selected)
+  if (v) await saveVersion(project, v, [])
+  await backHome()
+}
+function pickDeck(resume, setup) {
+  const choices = new Map()
+  for (const v of project.versions.slice().reverse())
+    if (!choices.has(v.deck)) choices.set(v.deck, `V${v.number} · ${v.deckName}`)
+  for (const d of docs) if (!choices.has(d.id)) choices.set(d.id, d.name)
+  modal(
+    '选择主讲材料',
+    `<p>下场答辩使用所选文件。切换后，原有报告仍引用当时的版本。</p>
+ <label>可用文件<select name="deck">${[...choices.entries()].map(([id, n]) => opt(id, n, current().deck)).join('')}</select></label><small>切换后保留当前补充材料，另存为新的材料版本。</small>`,
+    async (a) => {
+      if (a.deck !== current().deck) {
+        if (typeof resume === 'function') resume()
+        await switchDeck(a.deck)
+        if (typeof resume === 'function') await toBooth(null, null, setup)
+      }
+    },
+    '使用此版本',
+  )
+}
+
+async function modelModal(after) {
+  const p = project.id
+  modal('训练模型', '<p>正在检测本机可用的接入方式…</p>')
+  let config = {}
+  try {
+    config = await (await fetch('/config', { signal: AbortSignal.timeout(7000) })).json()
+  } catch {}
+  if (!$('panel').open || p !== project.id || !$('dialog-form')?.textContent.includes('正在检测')) return
+  const choices = [['local', '本地规则', '无需联网即可开始，不调用外部模型。']]
+  if (config.codex === 'ready') choices.push(['codex', '本机 Codex', '使用已登录的账号额度。'])
+  if (config.configured) choices.push(['configured', config.configured.model, config.configured.host])
+  choices.push(['manual', '兼容 API', '密钥只在当前页面内使用。'])
+  const defaultMode = choices.some(([k]) => k === settingsConnection?.kind)
+    ? settingsConnection.kind
+    : 'local'
+  modal(
+    '选择答辩模型',
+    `<p>首次使用时可以先用本地规则。之后可在项目页更换。</p>
+ ${choices.map(([k, label, note]) => `<label class="provider"><input type="radio" name="mode" value="${k}" ${defaultMode === k ? 'checked' : ''}><span><b>${esc(label)}</b><small>${esc(note)}</small></span></label>`).join('')}
+ <div id="manual-settings" hidden><label>接口地址<input name="url" type="url" placeholder="https://…/v1/chat/completions"></label>
+  <label>模型名<input name="model"></label><label>API Key<input type="password" name="key" autocomplete="off"></label></div>
+ <small>选择外部模型后，出题、问答和分析会发送材料前 16000 字、必要引文、转写和统计。不发送录制文件。自主研究另行确认。</small>`,
+    async (a) => {
+      if (a.mode === 'manual' && (!a.url || !a.model?.trim() || !a.key?.trim()))
+        throw Error('请填完兼容接口信息。')
+      settingsConnection =
+        a.mode === 'local'
+          ? null
+          : a.mode === 'manual'
+            ? { kind: a.mode, url: a.url, model: a.model, key: a.key }
+            : { kind: a.mode }
+      header()
+      if (!inSession() && (tab === 'home' || tab === 'review' || (tab === 'prep' && sub === 'qa')))
+        render(false)
+      if (typeof after === 'function') await after()
+    },
+    '确认选择',
+  )
+  const toggle = () =>
+    ($('manual-settings').hidden = !document.querySelector('input[name=mode][value=manual]').checked)
+  document.querySelectorAll('input[name=mode]').forEach((e) => (e.onchange = toggle))
+  toggle()
+}
+
+function sessionRow(s) {
+  const status = !s.confirmed
+    ? '未确认结束'
+    : s.partial
+      ? '片段不完整'
+      : s.settings.mode === 'text'
+        ? '仅文字'
+        : s.synced
+          ? '已保存'
+          : '等待本机同步'
+  return `<div class="record-row">
+  <span class="record-icon">${icon(s.settings.mode === 'video' ? 'cam' : s.settings.mode === 'audio' ? 'mic' : 'file')}</span>
+  <div class="grow"><strong>${sessionTitle(s)}　${tag(status, s.partial || !s.confirmed ? 'amber' : '')}</strong>
+  <small>${sessionBrief(s)} · ${s.segments.filter((x) => x.kind === 'qa').length} 次问答 · ${s.settings.people} 人</small></div>
+  ${btn('open-record', s.confirmed ? '查看复盘' : '处理中断', s.confirmed ? 'link' : 'soft', s.id)}
+  ${ib('delete-record', '删除本场', 'trash', s.id)}
+ </div>`
+}
+function materialNotes() {
+  const warnings = docs.flatMap((d) => d.warnings.map((w) => d.name + ' · ' + w))
+  return (
+    (project.broken
+      ? `<div class="notice"><b>有文件未读取</b><p>${esc(project.broken)}</p>${btn('broken', '选择可用版本', 'link')}</div>`
+      : '') +
+    (warnings.length ? `<div class="notice">${warnings.map((w) => `<p>${esc(w)}</p>`).join('')}</div>` : '')
+  )
+}
+function hasAccess() {
+  if (project.broken) {
+    brokenPrompt()
+    return false
+  }
+  if (!docs[0]?.pages.length) {
+    toast('请先补充可用材料。')
+    return false
+  }
+  return true
+}
+function home() {
+  const deck = docs[0],
+    v = current(),
+    past = sessions[0]
+  main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.contest)}　/　项目首页</small>
+ <h1>${esc(project.title)} ${ib('rename', '重命名', 'edit')}</h1></div>
+ <div class="line home-actions">${btn('nav', icon('book') + '分步准备', 'soft', 'prep')}${primaryAction()}</div></div>
+ ${materialNotes()}
+ <div class="overview">
+  <article class="active-file"><div class="between line"><h2>本次主讲材料</h2>${btn('pick-deck', '切换版本', 'link')}</div>
+   <button id="deck-preview" class="paper" data-op="preview-doc" data-key="${deck.id}" aria-label="预览主讲材料">
+     ${slide(deck, 0)}<span class="zoom">${icon('crop')}预览</span>
+   </button>
+   <div class="line between details-row"><div class="grow"><b>${esc(deck.name)}</b>
+    <small>V${v.number}　·　${deck.pages.length} ${deck.render === 'text' ? '段 · 文字版' : '页'}　·　${date(deck.created)} 上传</small></div>
+     ${btn('more-files', icon('add') + '补充材料', 'soft')}</div>
+  </article>
+  <div class="overview-side">
+   <article class="next-steps"><small>正式答辩</small><h2>从完整汇报开始</h2>
+     <p>按自己的节奏讲完，再由一位评委提问。整场结束后才显示反馈。</p>
+     <div class="route">
+       ${[
+         ['设备检查', '确认时长和录制授权'],
+         ['限时汇报', '翻页讲解，评委静听'],
+         ['评委问答', '答完一题，再决定是否追问'],
+         ['回放与重练', '从具体片段开始改进'],
+       ]
+         .map(([a, b], i) => `<div><span>${i + 1}</span><div><b>${a}</b><small>${b}</small></div></div>`)
+         .join('')}
+     </div>
+   </article>
+   <article class="last-record"><div class="line between"><h2>上次答辩</h2>${btn('nav', '全部记录', 'link', 'records')}</div>
+   ${past ? sessionRow(past) : '<p class="empty">还没有答辩记录。完成第一场后，可以从这里回到原片段。</p>'}
+   </article>
+  </div>
+ </div><div id="import-status" role="status"></div>`
+}
+function records() {
+  main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)}</small><h1>答辩记录</h1></div>${primaryAction()}</div>
+  <article>${sessions.map(sessionRow).join('') || '<p class="empty">确认结束后，本场的时间轴和报告会保存在这里。</p>'}</article>
+  <small>按浏览器隔离，手动删除前保留。删除场次将清理会话录像与转写，已固定的项目文件仍会保留。</small>`
+}
+async function openRecord(id) {
+  const s = sessions.find((x) => x.id === id)
+  if (!s) return
+  if (!s.confirmed) {
+    if (navigator.locks && !(await availableSessionLock(project.id)))
+      return toast('另一标签页正在录制，请先回到那里结束。')
+    return modal(
+      '本场录制中断',
+      `<p>最后一个已保存片段在 ${clock(s.lastChunk)} 左右。未覆盖的时间不会参与评价。确认后才会结束这场答辩。</p>`,
+      async () => {
+        s.confirmed = true
+        s.partial = true
+        s.endedAt = Date.now()
+        s.duration = s.duration || s.lastChunk || 0
+        if (s.segments.at(-1)) s.segments.at(-1).to = Math.max(s.segments.at(-1).from, s.duration)
+        await syncTake(s)
+        await backHome()
+        await openRecord(id)
+      },
+      '保留已有片段并结束',
+    )
+  }
+  currentMaterial = s
+  go('review')
+}
+function files() {
+  const v = current()
+  main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)}</small><h1>项目材料</h1>
+ <p>同名文件更新后保留旧版。录制期间补充的内容从下一场开始生效。</p></div>
+ <div class="line">${btn('append-text', '补充文字', 'soft')}${btn('more-files', icon('upload') + '添加文件', 'primary')}</div></div>
+ <div id="import-status" role="status"></div>${materialNotes()}
+ <div class="overview">
+   <article><div class="line between"><h2>当前材料　${tag('V' + v.number)}</h2>${btn('pick-deck', '切换主讲材料', 'link')}</div>
+   ${docs
+     .map(
+       (d) => `<div class="record-row"><span class="record-icon">${icon('file')}</span>
+       <div class="grow"><b>${esc(d.name)} ${d.id === v.deck ? tag('主讲') : ''}</b>
+       <small>${date(d.created)} · ${d.pages.length} ${d.render === 'text' ? '段文字' : '页'}</small></div>${btn('preview-doc', '查看', 'link', d.id)}</div>`,
+     )
+     .join('')}
+     <h3>本版变化</h3>${v.updates.map((x) => `<p>${esc(x)}</p>`).join('')}
+     ${v.number > 1 ? '<small>预测题按当前材料更新。先前的模拟提问、数据核验和历史薄弱项将按原版保留，失效依据需要重新确认。</small>' : ''}
+   </article>
+   <article><h2>版本记录</h2>
+      ${project.versions
+        .slice()
+        .reverse()
+        .map(
+          (x) =>
+            `<div class="record-row"><div class="grow"><b>V${x.number} · ${esc(x.deckName)}</b><small>${date(x.created)} · ${x.files.length} 份材料</small></div>${btn('old-version', '查看', 'link', x.id)}</div>`,
+        )
+        .join('')}
+   </article>
+ </div>
+ <div class="line between bottom-row"><small>源文件不会上传到外部存储服务。预览和原文保存在当前浏览器。</small>${btn('delete-project', '删除此项目', 'link red')}</div>`
+}
+function previewDoc(doc, index = 0, back = null) {
+  let n = Math.min(doc.pages.length - 1, Math.max(0, index))
+  function draw() {
+    $('panel-view').innerHTML = `${slide(doc, n)}
+    <div class="line between row-gap">${btn('doc-prev', icon('left') + '上一页', 'soft', '', n === 0 ? 'disabled' : '')}<span>${esc(doc.pages[n].loc)} / ${doc.pages.length}</span>
+      ${btn('doc-next', '下一页' + icon('right'), 'soft', '', n === doc.pages.length - 1 ? 'disabled' : '')}</div>
+    <details><summary>查看提取文字</summary><p>${esc(doc.pages[n].text) || '此页未提取到文字'}</p></details>`
+  }
+  modal(
+    doc.name,
+    '<div id="panel-view"></div>' + (back ? btn('doc-back', '返回版本', 'link') : ''),
+    null,
+    '',
+    'wide-modal',
+  )
+  actions['doc-prev'] = () => {
+    if (n) {
+      n--
+      draw()
+    }
+  }
+  actions['doc-next'] = () => {
+    if (n < doc.pages.length - 1) {
+      n++
+      draw()
+    }
+  }
+  actions['doc-back'] = back
+  draw()
+}
+async function viewVersion(id) {
+  const v = latestById(project, id),
+    all = await docsFor(v)
+  modal(
+    'V' + v.number + ' · 材料快照',
+    `<p>${date(v.created)}　${esc(v.updates.join('，'))}</p>${all.map((d) => `<div class="record-row"><b class="grow">${esc(d.name)}</b>${btn('doc-from-version', '查看', 'link', d.id)}</div>`).join('')}`,
+  )
+  actions['doc-from-version'] = (k) =>
+    previewDoc(
+      all.find((d) => d.id === k),
+      0,
+      () => viewVersion(id),
+    )
+}
+const availableSessionLock = async (pid) =>
+  navigator.locks.request('dal-' + pid, { ifAvailable: true }, (lock) => !!lock)
+let release
+async function toBooth(target = null, override = null, setup = null) {
+  if (!hasAccess() || inSession()) return
+  const newest = await get('projects', project.id)
+  if (!newest) return toast('这个项目已删除，请刷新。')
+  if (!override && version(newest).id !== current().id) {
+    await loadProject(project.id)
+    go('home')
+    return toast('材料刚刚更新，请确认当前版本。')
+  }
+  let v = override || current()
+  const fixedDocs = await docsFor(v)
+  if (!fixedDocs.length) return toast('无法打开当时的材料。')
+  const all = materialBank(project, fixedDocs, v)
+  const weak = queueFor(sessions, v.id, fixedDocs)
+    .filter((x) => !x.changed)
+    .map((x) => x.t.item.key)
+  const covered = all
+    .filter((q) => ['已解释', '已掌握'].includes(questionState(q, sessions, v.id)))
+    .map((q) => q.key)
+  const before = tab
+  function unlock() {
+    release?.()
+    release = null
+  }
+  function leave() {
+    unlock()
+    if (before === 'review') go('review')
+    else go(before)
+  }
+  async function done(s, connection) {
+    unlock()
+    if (s.first && s.segments.some((t) => t.item?.key === s.first)) chosen = ''
+    for (const t of s.segments) {
+      if (t.item?.case && !t.item.case.research && t.text && !t.skipped) markPracticed(t.item.case.id)
+    }
+    const latest = await get('projects', project.id)
+    if (latest && version(latest).id !== current().id) await loadProject(latest.id)
+    sessions = await sessionsFor(project)
+    currentMaterial = s
+    tab = 'review'
+    header()
+    await openReport(s, true, connection)
+  }
+  const enter = async () => {
+    try {
+      closeReview()
+      capabilities = await (
+        await fetch('/capabilities', { signal: AbortSignal.timeout(2500) })
+      )
+        .json()
+        .catch(() => capabilities)
+    } catch {
+      capabilities = { asr: false, vision: false }
+    }
+    try {
+      await preview({
+        project,
+        docs: fixedDocs,
+        ver: v,
+        bank: all,
+        weak,
+        covered,
+        first: target?.mode === 'full' ? '' : chosen,
+        target,
+        connection: settingsConnection,
+        capabilities,
+        setup,
+        back: leave,
+        finished: done,
+        chooseDeck: (exit, settings) =>
+          pickDeck(() => {
+            exit()
+            unlock()
+          }, settings),
+        modelSettings: (apply) => modelModal(() => apply(settingsConnection)),
+      })
+    } catch (err) {
+      unlock()
+      toast(err.message)
+    }
+  }
+  if (!navigator.locks) return enter()
+  navigator.locks.request('dal-' + project.id, { ifAvailable: true }, async (lock) => {
+    if (!lock) return toast('另一标签页已进入设备检查或录制。')
+    const barrier = new Promise((resolve) => (release = resolve))
+    await enter()
+    await barrier
+  })
+}
+async function openReport(s, auto = false, connection = settingsConnection, focusId = null) {
+  await report({
+    s,
+    project,
+    docs: await docsFor(latestById(project, s.version)),
+    sessions,
+    focusId,
+    connection,
+    auto,
+    onBack: () => {
+      go('records')
+    },
+    practice: (target) =>
+      toBooth(target, target.mode === 'full' ? current() : latestById(project, s.version)),
+    update: async () => {
+      sessions = await sessionsFor(project)
+    },
+    remove: () => removeSession(s.id),
+  })
+}
+async function removeSession(id) {
+  const s = sessions.find((x) => x.id === id)
+  if (!s) return
+  if (navigator.locks && !(await availableSessionLock(project.id))) return toast('请先退出正在进行的答辩。')
+  modal(
+    '删除本场答辩',
+    `<p>将永久删除 ${sessionBrief(s)} 的视频分片、转写、分析和练习引用。项目材料与其他独立场次仍然保留。</p>`,
+    async () => {
+      closeReview()
+      for (const x of sessions)
+        if (x.target?.sid === s.id) {
+          x.target = { ...x.target, sid: null, removed: true, segment: null }
+          await put('sessions', x)
+        }
+      await eraseTake(s)
+      sessions = await sessionsFor(project)
+      go('records')
+      toast((await flushDeletes()) ? '该场记录已删除。' : '本机浏览器已删除，恢复连接后将重试清理服务副本。')
+    },
+    '确认删除',
+  )
+}
+
+function citation(ref) {
+  if (!ref) return ''
+  return `<button class="cite" data-op="evidence" data-key="${esc(JSON.stringify(ref))}"><span>${esc(ref.file)}　·　${esc(ref.loc)} ↗</span>${esc(ref.quote)}</button>`
+}
+function prepareCheck() {
+  const v = current()
+  return `<div class="line between"><h2>核对项目要点</h2>${btn('nav', '管理材料', 'link', 'files')}</div>
+ <p>从当前原文提取，点引文回看。没找到依据的地方留为未知。</p>
+ ${projectSummary(docs)
+   .map(
+     ({ label, ref }) =>
+       `<div class="check-line"><b>${label}</b><div>${ref ? citation(ref) : tag('未知 · 未找到对应原文', 'amber')}</div></div>`,
+   )
+   .join('')}
+ ${v.number > 1 ? `<div class="notice">${esc(v.updates.join('　'))}</div>` : ''}`
+}
+function outlineRows() {
+  return docs[0].pages.map((p, i) => current().outline?.[i] ?? p.title)
+}
+function prepareOutline() {
+  const deck = docs[0]
+  return `<h2>讲解提纲</h2><p>按主讲材料逐页整理关键词。正式录制时这些笔记不会显示。</p>
+  <form id="outline-form">${outlineRows()
+    .map(
+      (value, i) => `<div class="outline-line">
+   ${btn('preview-page', slide(deck, i, 'mini'), 'paper', i)}
+   <label>${esc(deck.pages[i].loc)}<input name="page${i}" value="${esc(value)}" maxlength="260"></label></div>`,
+    )
+    .join('')}
+   <button class="primary">保存提纲</button></form>`
+}
+function prepareTiming() {
+  const v = current(),
+    mins = v.timing?.minutes || project.preferences?.talk || 5
+  const fields = ['问题与目标', '现场演示', '实现与创新', '验证与成果', '总结']
+  const plan = timingSuggestion(blocks())
+  const weights = v.timing?.weights || plan.weights
+  const proof = plan.proof
+  return `<h2>安排汇报篇幅</h2>
+   <p>${v.timing ? '已沿用你保存的时间分配。' : esc(plan.reason)} 拖动滑块后，各部分用时会按比例调整。</p>
+   ${proof.map((b) => citation({ ...b, quote: b.text.slice(0, 140) })).join('')}
+   <form id="time-form"><label>汇报总时长（分钟）<input name="minutes" type="number" min="1" max="30" required value="${mins}"></label>
+   ${fields.map((name, i) => `<label class="weight">${name}<input type="range" min="0" max="100" name="w${i}" value="${weights[i]}"><output></output></label>`).join('')}
+   <div class="line wrap"><button class="primary">保存并设为下次汇报时长</button>${btn('suggest-time', '恢复建议比例', 'link')}</div></form>`
+}
+function updateTiming() {
+  const f = $('time-form')
+  const weights = [...f.querySelectorAll('[type=range]')].map((x) => +x.value)
+  const sum = weights.reduce((a, b) => a + b, 0)
+  let used = 0
+  f.querySelectorAll('output').forEach((o, i) => {
+    const seconds =
+      Math.round(((used + weights[i]) * f.minutes.value * 60) / (sum || 1)) -
+      Math.round((used * f.minutes.value * 60) / (sum || 1))
+    used += weights[i]
+    o.textContent = clock(seconds * 1000)
+  })
+  return { weights, minutes: +f.minutes.value, sum }
+}
+function recordedItems() {
+  const recorded = sessions
+    .filter((s) => s.confirmed)
+    .flatMap((s) => s.segments.filter((t) => t.kind === 'qa').map((t) => ({ s, t })))
+  if (!recorded.length) return '<p class="empty">完成正式答辩后，这里会按场次显示主问题、回答和追问。</p>'
+  return recorded
+    .map(
+      ({ s, t }) => `<div class="record-row">
+    <div class="grow"><div class="line wrap">${tag(t.parent ? '追加追问 ' + t.depth : '现场主问题')}<small>V${s.versionNumber} · ${date(s.created)} · ${clock(t.from)}</small></div>
+    <b>${esc(t.q)}</b><details><summary>查看发言与提问依据</summary>
+      <p>${esc(t.text || '没有提交回答')}</p><small>${esc(t.reason)}</small></details></div>
+    ${btn('go-to-question', '定位回放', 'link', s.id + ':' + t.id)}
+   </div>`,
+    )
+    .join('')
+}
+function prepareQA() {
+  const all = bank()
+  const weak = queueFor(sessions, current().id, docs)
+  const keys = new Set(weak.map((w) => w.t.item.key))
+  const groups = questionGroups(
+    all.filter(
+      (q) =>
+        filter === 'all' ||
+        (filter === 'history'
+          ? q.kind === 'history'
+          : filter === 'focus'
+            ? keys.has(q.key) || q.stale
+            : q.origin === '材料预测'),
+    ),
+  )
+  return `<div class="line between"><h2>问答练习</h2>${btn('import-qa', icon('upload') + '导入问答稿', 'soft')}</div>
+ <p>这里可以提前看题、整理答题思路。直接答辩不会要求选题。</p><div id="tools-host"></div>
+ <div class="line between wrap">
+ <div class="switch">${[
+   ['all', '全部'],
+   ['history', '历史原题'],
+   ['predicted', '预测'],
+   ['onsite', '现场问答'],
+   ['focus', '复习'],
+ ]
+   .map(([k, n]) => btn('filter', n, k === filter ? 'selected' : '', k))
+   .join('')}</div>
+ <div class="line">${settingsConnection ? btn('model-bank', icon('spark') + '模型出题', 'link') : ''}${btn('export-qa', icon('save') + '分工手册', 'link')}</div></div>
+ ${current().audit ? `<div class="notice">${esc(current().audit.summary)} ${btn('open-audit', '复算', 'link')}</div>` : ''}
+ ${
+   weak.length
+     ? `<details class="review-queue" ${filter === 'focus' ? 'open' : ''}><summary>优先复习 · ${weak.length} 项</summary>
+ ${weak.map(({ s, t, status, count }) => `<div class="record-row"><div class="grow"><b>${esc(t.q)}</b><small>${esc(status)} · 出现 ${count} 场</small></div>${btn('open-record', '回看', 'link', s.id)}</div>`).join('')}</details>`
+     : ''
+ }
+ ${filter === 'onsite' ? recordedItems() : ''}
+ <div class="bank-list" ${filter === 'onsite' ? 'hidden' : ''}>${
+   groups
+     .map((group) =>
+       group
+         .map((q, n) => {
+           const i = all.findIndex((a) => a.key === q.key)
+           const state = questionState(q, sessions, current().id)
+           return `<div class="bank-question ${chosen === q.key ? 'picked' : ''}">
+   <div class="line between"><div class="line wrap">${tag(q.origin)}${tag(state, state === '待复核' ? 'amber' : 'neutral')}${n === 0 && group.length > 1 ? tag(group.length + ' 条相似题') : ''}</div>
+   ${q.stale ? btn('confirm-version', '确认仍适用', 'link', i) : btn('pick', chosen === q.key ? '✓ 已设首问' : '设为首问', 'link', i)}</div>
+   <h3>${esc(q.q)}</h3>
+   <small>${esc(q.parent ? '接续原题 · ' + q.parent : '考察 ' + q.tag)}　·　${esc(q.origin === '材料预测' ? '根据材料中的主张和证据生成' : q.case?.publisher || q.ref?.file || '项目资料')}</small>
+   ${q.case ? btn('source-item', '核对来源与前后文 ↗', 'link', i) : ''}
+   <details><summary>查看依据与练习要点</summary>${citation(q.ref)}${citation(q.other)}
+    ${q.kind === 'history' ? `<p><b>历史回答　</b>${esc(q.a || '原文没有提供回答')}</p>` : ''}
+    <p>${esc(q.hint)}</p><p>可追问　${esc(q.follow)}</p></details>
+    <div class="line wrap between">
+     ${q.stale ? '' : btn('practice-item', icon('mic') + '单题练习', 'soft', i)}
+     <span>${btn('edit-question', esc(q.owner || '分工与编辑'), 'link', i)}
+      ${q.kind === 'history' ? btn('split', '拆分', 'link', i) + btn('merge', '合并', 'link', i) : ''}
+      ${q.origin !== '材料预测' && q.origin !== '数据核验' ? btn('delete-question', '移除', 'link red', i) : ''}</span>
+    </div></div>`
+         })
+         .join(''),
+     )
+     .join('') || '<p class="empty">这里还没有题目。可以导入团队问答稿或查看其他分类。</p>'
+ }</div>`
+}
+function prep() {
+  const panels = { check: prepareCheck, outline: prepareOutline, time: prepareTiming, qa: prepareQA }
+  main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)} · V${current().number}</small><h1>分步准备</h1></div>${primaryAction()}</div>
+  <div class="prep-grid"><div class="prep-nav">
+  ${Object.keys(panels)
+    .map((k, i) => btn('part', `<span>0${i + 1}</span>${names[i]}`, k === sub ? 'chosen' : '', k))
+    .join('')}
+  <small>任选一项准备，随时进场。<br>练习提示只在准备区显示。</small></div>
+  <article>${panels[sub]()}</article></div>`
+  if (sub === 'qa') {
+    $('tools-host').append(tools)
+    tools.hidden = false
+  }
+  if (sub === 'outline') {
+    const f = $('outline-form')
+    f.oninput = () => {
+      current().outline = [...new FormData(f).values()]
+      save().catch((e) => toast(e.message))
+    }
+    f.onsubmit = (e) => {
+      e.preventDefault()
+      f.oninput()
+      toast('提纲已保存。')
+    }
+  }
+  if (sub === 'time') {
+    const f = $('time-form')
+    f.oninput = updateTiming
+    updateTiming()
+    f.onsubmit = async (e) => {
+      e.preventDefault()
+      const result = updateTiming()
+      if (!result.sum) return toast('至少保留一个讲解部分。')
+      current().timing = result
+      project.preferences = { ...project.preferences, talk: result.minutes }
+      await save()
+      toast('已更新下次汇报时长。')
+    }
+  }
+}
+async function importQuestions(files) {
+  const all = []
+  for (const file of files) {
+    const doc = await parseFile(file)
+    all.push(...parseHistory(fileBlocks([doc])))
+  }
+  if (!all.length) throw Error('没有找到提问。请按“问：…”和“答：…”分行填写。')
+  const prior = project.bank
+  const n = prior.length
+  for (const row of all) {
+    if (
+      prior.some((q) => q.origin === '历史原题' && norm(q.q) === norm(row.q) && q.ref.file === row.ref.file)
+    )
+      continue
+    prior.push({
+      ...row,
+      original: row.q,
+      originalAnswer: row.a,
+      origin: '历史原题',
+      key: uid(),
+      version: current().id,
+    })
+  }
+  await save()
+  filter = 'history'
+  render()
+  toast('新增 ' + (prior.length - n) + ' 道历史题。未附回答的题目仍为空。')
+}
+function personalItem(q) {
+  let item = project.bank.find((t) => t.key === q.key)
+  if (!item) {
+    if (!current().predicted) current().predicted = bank().filter((t) => t.origin === '材料预测')
+    item = current().predicted.find((t) => t.key === q.key)
+  }
+  return item
+}
+function addCase(item) {
+  const existing = project.bank.find((x) => x.case?.id === item.case.id)
+  if (!existing) {
+    project.bank.unshift({
+      ...item,
+      origin: item.case.research ? '研究推演' : '历史字幕',
+      key: uid(),
+      version: current().id,
+    })
+  }
+  chosen = (existing || project.bank[0]).key
+  filter = 'all'
+  save()
+    .then(() => go('prep', 'qa'))
+    .catch((err) => toast(err.message))
+}
+function createResearch() {
+  return researchLab({
+    scope: () => 'defense',
+    accent: '#254fe4',
+    material: () => (project ? text() : ''),
+    example: '你想从哪些真实案例中学习，或有哪些方案需要核实？',
+    actionLabel: '加入练习并设为首问',
+    mark: (label) => {
+      if (project) $('research').textContent = label ? '自主研究 · ' + label : '自主研究与 Watch'
+    },
+    apply: (f, job) => {
+      const item = {
+        id: job.id + ':' + f.block + ':' + f.question,
+        research: true,
+        label: f.title,
+        publisher: f.publisher,
+        url: f.url,
+        note: f.quote,
+        q: f.question,
+        hint: f.hint + ' ' + f.test,
+        anchor: f.project_quote,
+        tags: f.title,
+        action: f.action,
+        at: f.at,
+      }
+      const ref = excerpts(blocks()).find((r) => norm(r.quote).includes(norm(f.project_quote)))
+      addCase(makeCaseQuestion(item, ref))
+    },
+  })
+}
+$('research').onclick = () => showResearch()
+$('observe').onclick = () => openWatch(excerpts(blocks()), addCase)
 $('audit-entry').onclick = () => {
-  if (screen !== 1) return
-  const before = getAuditQuestion()
-  openAudit(trainingBlocks)
+  openAudit(blocks())
   $('audit').addEventListener(
     'close',
-    () => {
-      if (screen !== 1) return
-      const current = getAuditQuestion()
-      if (current?.ref !== before?.ref || current?.q !== before?.q) {
-        refreshBank(current ? 'audit' : 'items')
-        warn(current ? '已按你的配对数据添加核验题。' : '已移除核验题。')
-      }
+    async () => {
+      current().audit = readAudit()
+      if (!current().audit && chosen === 'audit-' + current().id) chosen = ''
+      await save()
+      render(false)
     },
     { once: true },
   )
 }
-$('drop').ondragenter = () => $('drop').classList.add('drag')
-$('drop').ondragleave = () => $('drop').classList.remove('drag')
-function update() {
-  const value = $('source').value
-  const count = chars(value)
-  const changed = blocks.length > 0 && value !== original
-  $('restore').hidden = !changed
-  $('clear-material').hidden = !value && !blocks.length
-  $('view-source').hidden = !$('source').hidden || !value
-  $('advance').disabled = uploading || count < 10
-  $('advance').textContent = count >= 10 ? '下一步 · 接入模型　→' : '添加材料后继续'
-  const details = changed
-    ? '按编辑稿行号定位'
-    : blocks.length
-      ? blocks.length + ' 处原文可定位'
-      : '按行号定位'
-  $('count').textContent =
-    count >= 10 ? `${count} 字 · ${details}` : value ? `还需 ${10 - count} 个文字或数字` : ''
-  $('drop').classList.toggle('loaded', count >= 10)
-  if (!value && !materialName) $('filename').innerHTML = '拖入文件，或<span>点击选择</span>'
-  else
-    $('filename').textContent = value
-      ? changed
-        ? '已编辑的项目材料'
-        : materialName || '已粘贴项目介绍'
-      : '选择新文件'
-  $('types').textContent = value ? '点击更换文件' : 'PDF、PPTX、DOCX、TXT、MD · 最多 8 份，单份 15 MB'
-}
-function discardExtras() {
-  chosen = []
-  assignAudit()
-  material = ''
-  trainingBlocks = []
-}
-$('source').oninput = () => {
-  if (chosen.length || getAuditQuestion()) discardExtras()
-  warn('')
-  update()
-}
-$('restore').onclick = () => {
-  $('source').value = original
-  discardExtras()
-  update()
-  warn('')
-}
-$('clear-material').onclick = () => {
-  if (!confirm('清空当前项目材料以及关联的选题和核验数据？')) return
-  blocks = []
-  original = ''
-  materialName = ''
-  $('source').value = ''
-  discardExtras()
-  sourceMode(false)
-  warn('')
-  $('drop').focus()
-}
-function setBlocks(list, title) {
-  discardExtras()
-  blocks = list
-  materialName = title
-  original = list
-    .map((b) => b.text)
-    .join('\n')
-    .replace(/\r\n?/g, '\n')
-  $('source').value = original
-  sourceMode(false)
-  warn('')
-}
-update()
-function lockSetup(busy) {
-  uploading = busy
-  for (const el of $('setup').querySelectorAll('input,button,select,textarea')) el.disabled = busy
-  if (!busy) update()
-}
-$('drop').onclick = () => $('file').click()
-$('drop').ondragover = (e) => e.preventDefault()
-$('drop').ondrop = (e) => {
-  $('drop').classList.remove('drag')
-  e.preventDefault()
-  upload([...e.dataTransfer.files])
-}
-$('file').onchange = (e) => upload([...e.target.files])
-async function upload(files) {
-  if (!files.length || uploading) return
-  $('file').value = ''
-  if (files.length > 8 || files.some((f) => f.size > 15000000))
-    return warn('每次最多 8 份，单份不超过 15 MB。')
-  lockSetup(true)
-  let current
+async function modelQuestions() {
+  const v = current(),
+    p = project
+  const rows = makeBank(excerpts(blocks()), scenarios[p.contest])
+  if (!rows.length) return toast('请先补充可读取的项目原文。')
+  toast('正在核对材料并准备预测题…', 190000)
   try {
-    const list = []
-    let total = 0
-    for (const [i, f] of files.entries()) {
-      current = f.name
-      warn(`正在提取材料 ${i + 1} / ${files.length} …`)
-      const ext = f.name.split('.').pop().toLowerCase()
-      if (!['txt', 'md', 'pdf', 'docx', 'pptx'].includes(ext)) throw Error()
-      const r = await fetch('/sources', { method: 'POST', body: f, headers: { 'X-Ext': ext } })
-      if (!r.ok) throw Error()
-      const entries = await r.json()
-      for (const b of entries) {
-        total += b.text.length + 1
-        if (total > 500000) return warn('本批正文超过 50 万字符，请分批导入。原有内容已保留。')
-        list.push({ ...b, file: files.length > 1 ? `${i + 1} · ${f.name}` : f.name })
-      }
-    }
-    setBlocks(list, files.map((f) => f.name).join('　/　'))
-  } catch {
-    warn(`无法提取“${current}”。请检查文件格式、大小、加密状态，扫描件需先转为文字。原有内容已保留。`)
-  } finally {
-    lockSetup(false)
-  }
-}
-
-async function infer(task, extra, valid) {
-  if (!connection) return
-  requesting = true
-  warn(task === 'bank' ? '正在根据已提交的项目材料出题…' : '评委正在分析…')
-  try {
-    const r = await fetch('/' + task, {
+    const resp = await fetch('/bank', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ connection, contest, focus, material: material.slice(0, 16000), ...extra }),
-      signal: AbortSignal.timeout(connection.kind === 'codex' ? 210000 : 70000),
-    })
-    const data = await r.json()
-    if (!r.ok || !valid(data)) throw Error()
-    warn('')
-    return data
-  } catch {
-    if (task === 'bank') {
-      warn(
-        connection.kind === 'codex'
-          ? 'Codex 未成功出题。请检查登录状态和网络，或选择其他方式。'
-          : '模型未成功出题。请检查接口地址、密钥、模型名和网络后重试。',
-      )
-    } else warn('本次模型回答未通过验证，已改用本地规则。')
-  } finally {
-    requesting = false
-  }
-}
-function locationText(ref) {
-  return `${ref.file} · ${ref.loc}`
-}
-function cite(ref) {
-  if (ref.blockIndex === -2) return '<small>通用提问，未自动关联项目原句。</small>'
-  if (ref.blockIndex === -1) return '<button class="cite show-audit">配对记录 · 查看自设目标 ↗</button>'
-  const id = refList.push(ref) - 1
-  return `<button class="cite" data-ref="${id}">
-    <span>${esc(locationText(ref))}　↗</span>${esc(ref.quote)}</button>`
-}
-function citations(row) {
-  return `<div class="citations">${cite(row.ref)}${row.other ? cite(row.other) : ''}</div>`
-}
-$('close').onclick = () => $('context').close()
-document.addEventListener('click', (e) => {
-  const detail = e.target.closest('[data-origin]')
-  if (detail) return viewOrigin(items.find((x) => x.id === +detail.dataset.origin).case, screen === 2)
-  if (e.target.closest('.show-audit')) return openAudit(trainingBlocks, true)
-  const button = e.target.closest('[data-ref]')
-  if (!button) return
-  const { blockIndex: i, start, quote, file } = refList[+button.dataset.ref]
-  $('ctx-title').textContent = file
-  const out = []
-  for (let k = i - 1; k <= i + 1; k++) {
-    const b = trainingBlocks[k]
-    if (!b || b.file !== file) continue
-    const text =
-      k === i
-        ? esc(b.text.slice(0, start)) +
-          '<mark>' +
-          esc(quote) +
-          '</mark>' +
-          esc(b.text.slice(start + quote.length))
-        : esc(b.text)
-    out.push(`<h3>${esc(b.loc)}</h3><p>${text}</p>`)
-  }
-  $('passage').innerHTML = out.join('')
-  $('context').showModal()
-  $('passage').querySelector('mark').scrollIntoView({ block: 'center' })
-})
-
-async function generateBank(options) {
-  if (
-    screen !== 'connect' ||
-    uploading ||
-    requesting ||
-    chars(material) < 10 ||
-    material !== $('source').value.trim()
-  )
-    return
-  const rows = makeBank(excerpts(trainingBlocks), focus)
-  if (!rows.length) return warn('未找到完整的项目描述，请返回补充材料。')
-  checkVersion++
-  warn('')
-  $('connect-fields').disabled = true
-  $('offline').disabled = $('edit-material').disabled = true
-  $('build').textContent = '正在生成，请稍候…'
-  connection = options
-  try {
-    const candidates = rows
-      .filter((x) => !x.other)
-      .map((x) => ({ id: x.id, tag: x.tag, quote: x.ref.quote, q: x.q }))
-    const result = await infer('bank', { candidates }, (d) => Array.isArray(d?.items))
-    if (options && !result) {
-      connection = null
-      return
-    }
-    bankRows = mergeModelQuestions(rows, result)
-    if (options && !bankRows.some((x) => x.generated)) {
-      connection = null
-      warn('模型返回的题目缺少可核对的原文。请重试或明确选择本地出题。')
-      return
-    }
-    $('api-key').value = ''
-    refreshBank('initial')
-  } finally {
-    $('connect-fields').disabled = false
-    $('offline').disabled = $('edit-material').disabled = false
-    $('build').textContent = '确认接入并生成题库　→'
-  }
-}
-function refreshBank(reason) {
-  const remembered = [1, 3].includes(screen)
-    ? {
-        owner: new Map(items.map((q, i) => [q.case?.id || q.q, $('owner' + i).value])),
-        config: ['judge', 'limit', 'rounds'].map((k) => [k, $(k).value]),
-        speak: $('speak').checked,
-      }
-    : null
-  const extra = getAuditQuestion()
-  const parts = excerpts(trainingBlocks)
-  const additional = chosen.map((c) => makeCaseQuestion(c, projectReference(c, parts)))
-  items = [...additional, ...(extra ? [extra] : []), ...bankRows].map((row, i) => ({ ...row, id: i + 1 }))
-  dossier = summaryText()
-  refList = []
-  renderBank()
-  if (remembered) {
-    for (const [id, value] of remembered.config) $(id).value = value
-    $('speak').checked = remembered.speak
-    items.forEach((row, i) => ($('owner' + i).value = remembered.owner.get(row.case?.id || row.q) || ''))
-  }
-  if (reason === 'audit') {
-    $('selection').value = String(items.find((x) => x.audit).id)
-    $('selection').onchange()
-  }
-}
-function auditPanel(compact = false) {
-  if (!dossier) return ''
-  return `<div class="audit-summary ${compact ? 'mini' : ''}"><div><b>实验复算</b><p>${esc(dossier)}</p></div>
-    <button class="show-audit alt">查看复算 ↗</button></div>`
-}
-function renderBank() {
-  const n = items.filter((x) => x.generated).length
-  const count = new Set(trainingBlocks.map((b) => b.file)).size
-  $('bank').innerHTML = `<div class="row heading"><h1>专属问答库</h1>
-    <button class="link" id="back">← 修改材料</button></div>
-    <p>${contest}　·　${count} 份材料　·　${items.length} 个考点　·　${n ? n + ' 题由模型改写' + (n < bankRows.length ? '，其余基础题用本地规则' : '') : '本地出题'}${chosen.length ? '，含 ' + chosen.length + ' 条选题' : ''}</p>
-    <article class="controls">
-      <div class="row">
-        <label>评委风格<select id="judge"><option>技术架构师</option><option>投资人</option><option>严厉评委</option></select></label>
-        <label>首问考点<select id="selection"><option value="0">评委自动选择</option>
-          ${items.map((x) => `<option value="${x.id}">${String(x.id).padStart(2, '0')} · ${esc(x.tag)}</option>`).join('')}</select></label>
-        <label>陈述时长<select id="limit">${[3, 1, 5, 8].map((n) => `<option value="${n}">${n} 分钟</option>`).join('')}</select></label>
-        <label>问答轮数<select id="rounds"><option value="3">3 轮</option><option value="5">5 轮</option></select></label>
-        <label><input id="speak" type="checkbox">朗读提问</label>
-        <button id="start">进入模拟答辩 →</button>
-      </div>
-    </article>
-    <div id="supplements"></div>
-    ${auditPanel()}
-    <div class="row toolbar"><small>点击引文查看上下文。可指定首问，再按回答连续追问。</small>
-      <button class="link" id="save">导出分工手册 ↓</button></div>
-    <div class="questions">${items
-      .map(
-        (x, i) => `<article class="question" data-id="${x.id}">
-      <div class="row"><em>${String(x.id).padStart(2, '0')}　${esc(x.tag)}</em>${x.generated ? '<small>模型改写</small>' : ''}
-        <button class="link pick" data-id="${x.id}">设为首问</button></div>
-      <h3>${esc(x.q)}</h3>${detailButton(x)}${citations(x)}
-      <details><summary>深度追问与回答思路</summary>
-        <p>追问　${esc(x.follow)}</p><p>思路　${esc(x.hint)}</p></details>
-      <label class="owner">负责人<input id="owner${i}" placeholder="待分配" maxlength="40"></label>
-    </article>`,
-      )
-      .join('')}</div>`
-  $('supplements').append(extras)
-  extras.hidden = false
-  $('selection').onchange = () => {
-    document.querySelectorAll('.question').forEach((card) => {
-      const picked = card.dataset.id === $('selection').value
-      card.classList.toggle('picked', picked)
-      card.querySelector('.pick').textContent = picked ? '✓ 已选为首问' : '设为首问'
-    })
-  }
-  document.querySelectorAll('.pick').forEach(
-    (btn) =>
-      (btn.onclick = () => {
-        $('selection').value = $('selection').value === btn.dataset.id ? '0' : btn.dataset.id
-        $('selection').onchange()
-        $('start').scrollIntoView({ block: 'nearest' })
+      body: JSON.stringify({
+        connection: settingsConnection,
+        material: text().slice(0, 16000),
+        contest: p.contest,
+        focus: scenarios[p.contest],
+        candidates: rows
+          .filter((x) => !x.other)
+          .map((x) => ({ id: x.id, tag: x.tag, quote: x.ref.quote, q: x.q })),
       }),
-  )
-  if (dossier || chosen.length) {
-    $('selection').value = '1'
-    $('selection').onchange()
+    })
+    const result = await resp.json()
+    const generated = mergeModelQuestions(rows, result)
+    if (!generated.some((x) => x.generated)) throw Error('未取得可核对的题目，保留原有题库。')
+    if (v !== current() || p !== project || inSession()) return
+    v.predicted = generated
+    await save()
+    render()
+    toast('已核对并更新预测题。')
+  } catch (e) {
+    toast(e.message)
   }
-  $('back').onclick = editMaterial
-  $('start').onclick = start
-  $('save').onclick = () =>
+}
+
+Object.assign(actions, {
+  reload: () => location.reload(),
+  help: () =>
+    modal(
+      '第一次使用答练',
+      `<p>上传主讲 PPT、PDF 或粘贴项目描述。创建后选择模型，也可先使用本地规则。</p><p>正式答辩时可隐藏预览，用左右方向键翻页。录制和本机分析需成员知情同意。先结束汇报，再进行问答，最后确认结束整场。</p><p>现场录制默认保留在本机。无法使用摄像头时可以明确切换成仅录音或文字练习。</p>`,
+    ),
+  nav: (which) => {
+    if (!updating) go(which)
+  },
+  model: () => modelModal(),
+  entry: (k) => {
+    if (!updating) {
+      const title = $('project-name').value,
+        contest = $('contest').value
+      entryMode = k
+      newProject()
+      $('project-name').value = title
+      $('contest').value = contest
+      if ($('source')) $('source').focus()
+    }
+  },
+  'new-file': () => pick(selectFiles),
+  create: async () => {
+    const title =
+      $('project-name').value.trim() ||
+      (entryMode === 'text'
+        ? draft.trim().split('\n')[0].slice(0, 30)
+        : pendingFiles[0].name.replace(/\.[^.]+$/, ''))
+    const files =
+      entryMode === 'text' ? [new File([draft], title + '.txt', { type: 'text/plain' })] : pendingFiles
+    const p = {
+      id: uid(),
+      title,
+      contest: $('contest').value,
+      updated: Date.now(),
+      versions: [],
+      preferences: {},
+      bank: [],
+    }
+    await importFiles(files, p)
+  },
+  rename: () =>
+    modal(
+      '项目名称',
+      `<label>名称<input name="title" maxlength="60" required value="${esc(project.title)}"></label>`,
+      async (a) => {
+        if (!a.title.trim()) throw Error('请输入名称。')
+        project.title = a.title.trim()
+        await save()
+        projects = await list('projects')
+        render()
+      },
+    ),
+  'more-files': () => pick((files) => importFiles(files)),
+  'append-text': () =>
+    modal(
+      '补充文字材料',
+      '<label>文件名<input name="name" required maxlength="60" value="补充说明"></label><textarea name="text" required maxlength="500000" rows="8" placeholder="输入本次新增的内容"></textarea>',
+      async (a) => {
+        if (!a.text.trim()) throw Error('请填入正文。')
+        closeModal()
+        await importFiles([new File([a.text], a.name + '.txt', { type: 'text/plain' })])
+      },
+      '加入项目',
+    ),
+  broken: brokenPrompt,
+  'pick-deck': pickDeck,
+  'old-version': viewVersion,
+  'preview-doc': (id) => previewDoc(docs.find((d) => d.id === id)),
+  'preview-page': (x) => previewDoc(docs[0], +x),
+  'open-record': openRecord,
+  'delete-record': removeSession,
+  'delete-project': () =>
+    modal(
+      '删除项目',
+      `<p>将删除“${esc(project.title)}”的材料版本、问答练习、本机录像和报告。独立研究历史与原始字幕资料需在各自面板管理。此操作不能撤销。</p>`,
+      async () => {
+        if (navigator.locks && !(await availableSessionLock(project.id))) throw Error('该项目正在录制。')
+        await eraseProject(project)
+        settingsConnection = null
+        project = null
+        docs = []
+        sessions = []
+        tab = 'home'
+        await init()
+      },
+      '删除项目',
+    ),
+  direct: () => toBooth(),
+  'suggest-time': () => {
+    const plan = timingSuggestion(blocks())
+    $('time-form')
+      .querySelectorAll('[type=range]')
+      .forEach((x, i) => (x.value = plan.weights[i]))
+    updateTiming()
+    toast(plan.reason)
+  },
+  'go-to-question': async (data) => {
+    const [sid, id] = data.split(':')
+    currentMaterial = sessions.find((s) => s.id === sid)
+    tab = 'review'
+    header()
+    await openReport(currentMaterial, false, settingsConnection, id)
+  },
+  part: (part) => go('prep', part),
+  filter: (k) => {
+    filter = k
+    render(false)
+  },
+  'model-bank': modelQuestions,
+  'open-audit': () => $('audit-entry').click(),
+  'export-qa': () =>
     download(
-      '分工手册',
-      items
-        .map((x, i) =>
-          [x.tag, $('owner' + i).value || '待分配', x.q, ...sourceLines(x), x.follow, x.hint].join('\n'),
+      project.title + '-答辩分工.txt',
+      bank()
+        .map((q, i) =>
+          [
+            `${i + 1}. ${q.origin} · ${q.owner || '待分配'}`,
+            q.q,
+            q.a && '历史回答　' + q.a,
+            q.hint,
+            q.ref?.file + ' ' + q.ref?.loc,
+            q.case?.url,
+          ]
+            .filter(Boolean)
+            .join('\n'),
         )
         .join('\n\n'),
-    )
-  page(1)
-}
-function sourceLines(row) {
-  const lines = [row.ref, row.other].filter(Boolean).map((r) => `${locationText(r)}　${r.quote}`)
-  if (row.case) lines.push(sourceTag(row.case), row.case.url || row.case.publisher)
-  return lines
-}
-function download(name, s) {
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([s], { type: 'text/plain;charset=utf-8' }))
-  a.download = name + '.txt'
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
-}
-function start() {
-  judge = $('judge').value
-  rounds = +$('rounds').value
-  limit = 60 * $('limit').value
-  selected = +$('selection').value
-  log = []
-  pauses = voiced = heard = 0
-  warn('')
-  page(2)
-  turn({ q: '请介绍你的项目、解决方案和验证结果。', label: '开场陈述' })
-}
-function stopMic() {
-  const r = rec
-  rec = null
-  if (r) r.abort()
-  stream?.getTracks().forEach((t) => t.stop())
-  stream = null
-  cancelAnimationFrame(frame)
-  ctx?.close()
-  ctx = null
-  if ($('mic')) $('mic').textContent = '开启语音输入'
-}
-async function listen() {
-  if (rec) return stopMic()
-  window.speechSynthesis?.cancel()
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
-  if (!Recognition || !navigator.mediaDevices) return warn('浏览器不支持语音识别，请使用文本输入。')
-  const box = $('answer'),
-    button = $('mic')
-  button.disabled = true
-  let r
-  try {
-    const audio = await navigator.mediaDevices.getUserMedia({ audio: true })
-    if (box !== $('answer') || box.disabled || $('room').hidden) {
-      audio.getTracks().forEach((t) => t.stop())
-      return
-    }
-    stream = audio
-    ctx = new AudioContext()
-    const meter = ctx.createAnalyser(),
-      buf = new Float32Array(meter.fftSize)
-    ctx.createMediaStreamSource(stream).connect(meter)
-    quiet = 0
-    last = performance.now()
-    function sample(now) {
-      const dt = Math.min(150, now - last)
-      last = now
-      meter.getFloatTimeDomainData(buf)
-      if (Math.sqrt(buf.reduce((a, x) => a + x * x, 0) / buf.length) < 0.025) quiet += dt
-      else {
-        if (quiet >= 1200) pauses++
-        quiet = 0
-        voiced += dt
-      }
-      frame = requestAnimationFrame(sample)
-    }
-    frame = requestAnimationFrame(sample)
-    rec = r = new Recognition()
-    r.lang = 'zh-CN'
-    r.continuous = true
-    r.interimResults = true
-    r.onresult = (e) => {
-      if (rec !== r) return
-      let tmp = ''
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const s = e.results[i][0].transcript
-        if (e.results[i].isFinal) {
-          box.value += s
-          heard += chars(s)
-        } else tmp += s
-      }
-      $('interim').textContent = tmp
-    }
-    r.onerror = (e) => {
-      if (rec === r) warn('语音识别中断（' + e.error + '），可重试或键入。')
-    }
-    r.onend = () => {
-      if (rec === r) stopMic()
-    }
-    r.start()
-    button.textContent = '停止收音'
-    warn('')
-  } catch {
-    stopMic()
-    warn('麦克风或语音服务不可用，请检查权限或键入。')
-  } finally {
-    button.disabled = false
-  }
-}
-
-function historyPayload() {
-  return log.map(({ q, a, sec }) => ({ q, a, sec }))
-}
-
-async function followup(question, answer) {
-  if (question.row.audit) {
-    const probe = trialChallenge(answer, log)
-    if (probe) return { ...probe, row: question.row }
-  }
-  const next = nextQuestion(question, answer, log, judge)
-  const data = await infer(
-    'ask',
-    {
-      judge,
-      log: historyPayload(),
-      quote: next.row.ref.quote,
-      other: next.row.other?.quote,
-      suggested: next.q,
-    },
-    (x) =>
-      typeof x?.q === 'string' &&
-      x.q.trim() &&
-      x.q.length <= 400 &&
-      !log.some((l) => l.q.trim() === x.q.trim()) &&
-      typeof x.anchor === 'string' &&
-      x.anchor.trim().length >= 2 &&
-      x.anchor.length <= 60 &&
-      answer.includes(x.anchor),
-  )
-  return data ? { ...next, label: '应答追问', q: data.q, anchor: data.anchor, model: true } : next
-}
-
-function turn(question) {
-  const { q, row, anchor, label } = question
-  const i = log.length
-  $('room').innerHTML =
-    `<div class="row heading"><h1>${i ? '评委问答 ' + i + ' / ' + rounds : '限时陈述'}</h1><span id="timer" role="timer"></span></div>
- <div class="grid training"><article>
- <div class="row"><em>${judge}</em><small>${i ? (question.model ? '模型提问' : '本地提问') : contest}</small><button class="link" id="read">朗读问题</button></div>
- ${anchor ? `<blockquote>${question.retry ? '此前回答' : '上轮回答'}　「${esc(anchor)}」</blockquote>` : ''}
- <h2>${esc(q)}</h2>
- <textarea id="answer" aria-label="本轮回答" maxlength="12000" placeholder="键入回答，或开启语音后发言。确认转写完成再提交。"></textarea><p id="interim"></p>
- <div class="row"><button class="alt" id="mic">开启语音输入</button>
- <button id="submit">${i === rounds ? '查看报告' : i ? '提交回答 →' : '结束陈述，开始问答 →'}</button></div>
- <small class="disclaimer">语音识别可能使用浏览器的在线服务，音量在本地分析，不保存录音。</small>
- </article>
- <aside><article><h3>${row ? '本轮依据' : '本场安排'}</h3>
- ${detailButton(row)}
- ${row ? citations(row) : `<p>先在 ${limit / 60} 分钟内陈述项目，接着回答 ${rounds} 轮问题。</p><p>首问　${esc($('selection').selectedOptions[0].textContent)}</p>`}
- ${row?.audit ? '<button class="show-audit link">查看配对记录与复算 ↗</button>' : ''}
- <ol class="track">${[...log.map((l) => l.question.label), label].map((key, k) => `<li>${k === 0 ? '陈述' : '第 ' + k + ' 问'}　${esc(key)}</li>`).join('')}</ol>
- <button class="link" id="end">${i ? '提前结束并复盘' : '退出训练'}</button>
- </article></aside></div>
- ${i ? '<h3>已完成的回答</h3>' : ''}
- ${log.map((l) => `<details><summary>${esc(l.q)}</summary><p>${esc(l.a)}</p></details>`).join('')}`
-  $('answer').onkeydown = (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
-      e.preventDefault()
-      $('submit').click()
-    }
-  }
-  $('answer').focus({ preventScroll: true })
-  function read() {
-    stopMic()
-    if (!window.speechSynthesis) return warn('浏览器不支持朗读。')
-    speechSynthesis.cancel()
-    const u = new SpeechSynthesisUtterance(q)
-    u.lang = 'zh-CN'
-    speechSynthesis.speak(u)
-  }
-  $('read').onclick = read
-  $('mic').onclick = listen
-  if (i && $('speak').checked) read()
-  let cutoff = null
-  begin = performance.now()
-  const refresh = () => {
-    if (!i && cutoff === null && performance.now() - begin >= limit * 1000) cutoff = $('answer').value
-    const sec = Math.floor((performance.now() - begin) / 1000)
-    $('timer').textContent = i
-      ? sec + ' 秒'
-      : sec >= limit
-        ? '已超时 ' + (sec - limit) + ' 秒'
-        : Math.floor((limit - sec) / 60) + ':' + String((limit - sec) % 60).padStart(2, '0')
-    $('timer').style.color = !i && sec >= limit ? '#b44014' : ''
-  }
-  refresh()
-  tick = setInterval(refresh, 250)
-
-  async function submit(end) {
-    const a = $('answer').value.trim()
-    if (!a && !end) return warn('请先输入或转写内容。')
-    if (
-      end &&
-      !confirm(i ? '结束本轮并查看复盘？已填写的回答将一并提交。' : '退出训练并返回题库？当前陈述将清空。')
-    )
-      return
-    clearInterval(tick)
-    stopMic()
-    window.speechSynthesis?.cancel()
-    warn('')
-    $('room')
-      .querySelectorAll('button,textarea')
-      .forEach((x) => (x.disabled = true))
-    if (!i && end) return page(1)
-    const result = i ? assess(a, row, question.key) : null
-    if (a && row?.case) markPracticed(row.case.id)
-    const probe = row?.audit && a ? trialChallenge(a) : null
-    if (probe?.warning)
-      Object.assign(result, {
-        evidence: '数字待核',
-        reason: probe.warning,
-        hint: '核对原始记录和取样范围，写出计算过程。',
-      })
-    if (a)
-      log.push({
-        q,
-        a,
-        question,
-        result,
-        late:
-          cutoff !== null && $('answer').value.startsWith(cutoff)
-            ? $('answer').value.slice(cutoff.length).trim()
-            : '',
-        sec: (performance.now() - begin) / 1000,
-      })
-    if (end || i === rounds) return review()
-    const next = i ? await followup(question, a) : firstQuestion(items, judge, selected, a)
-    turn(next)
-  }
-  $('submit').onclick = () => submit(false)
-  $('end').onclick = () => submit(true)
-}
-window.addEventListener('pagehide', () => {
-  stopMic()
-  window.speechSynthesis?.cancel()
-})
-function radar(scores) {
-  const c = $('chart').getContext('2d')
-  c.scale(2, 2)
-  c.translate(180, 145)
-  const names = Object.keys(scores),
-    n = names.length
-  function point(i, r) {
-    return [Math.sin((i * 2 * Math.PI) / n) * r, -Math.cos((i * 2 * Math.PI) / n) * r]
-  }
-  for (let k = 5; k >= 0; k--) {
-    c.beginPath()
-    names.forEach((s, i) => c.lineTo(...point(i, k ? k * 18 : scores[s] * 0.9)))
-    c.closePath()
-    c.strokeStyle = k ? '#d2dcf7' : '#294dea'
-    c.stroke()
-    if (!k) {
-      c.fillStyle = '#4163ee30'
-      c.fill()
-    }
-  }
-  c.fillStyle = '#213262'
-  c.font = '14px Microsoft YaHei'
-  c.textAlign = 'center'
-  names.forEach((s, i) => c.fillText(s + ' ' + scores[s], ...point(i, 122).map((v, j) => (j ? v + 5 : v))))
-}
-async function review() {
-  const d = await infer(
-    'review',
-    { log: historyPayload(), judge },
-    (x) =>
-      ['content', 'logic'].every((k) => Number.isInteger(x[k]) && x[k] >= 0 && x[k] <= 100) &&
-      typeof x.script === 'string' &&
-      typeof x.advice === 'string',
-  )
-  const talk = log[0].a,
-    all = log.map((x) => x.a).join('。'),
-    sec = Math.round(log[0].sec)
-  const sentences = [
-    ...new Set(
-      items
-        .filter((x) => x.ref.blockIndex >= 0)
-        .flatMap((x) => [x.ref.quote, x.other?.quote])
-        .filter(Boolean),
     ),
-  ]
-  const target = talk.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-  const pairs = new Set(Array.from(target, (_, i) => target.slice(i, i + 2)))
-  const overlap = (s) => {
-    const clean = s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-    let hits = 0
-    for (let i = 0; i < clean.length - 1; i++) if (pairs.has(clean.slice(i, i + 2))) hits++
-    return hits / Math.max(1, clean.length - 1)
-  }
-  const missing = sentences.filter((s) => overlap(s) < 0.2)
-  const omitted = new Set(missing)
-  const fillers = all.match(/嗯+|啊+|呃+|那个|就是说/g) || []
-  const links = [
-    /问题|痛点|需求|难以|目标/,
-    /通过|方案|采用|实现|方法/,
-    /结果|提升|降低|缩短|验证|%|％/,
-    /因为|所以|因此|首先|最后|但是|相比/,
-  ]
-  const rate = voiced > 1000 && heard ? Math.round((heard * 60000) / voiced) : null
-  const scores = {
-    完整度:
-      d?.content ?? Math.round((100 * (sentences.length - missing.length)) / Math.max(1, sentences.length)),
-    逻辑: d?.logic ?? links.filter((r) => r.test(all)).length * 25,
-    时间: Math.max(0, Math.round(100 - 100 * Math.max(0, 0.65 - sec / limit, sec / limit - 1))),
-    流畅度: Math.max(0, 100 - Math.round((500 * fillers.length) / Math.max(chars(all), 1)) - pauses * 3),
-  }
-  if (rate) scores['语速'] = Math.max(0, 100 - Math.round(Math.max(0, 160 - rate, rate - 300) / 3))
-  const script =
-    d?.script ||
-    material
-      .split(/[。！？；\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .filter((s, i) => !i || links.some((r) => r.test(s)))
-      .slice(0, 5)
-      .map((s) => s.slice(0, 95) + (s.length > 95 ? '…' : ''))
-      .join('。') ||
-    material.slice(0, 200)
-  const advice =
-    d?.advice ||
-    [
-      missing.length ? '核对下方标记的材料要点，按需要补入陈述。' : '保留现有核心信息。',
-      !links[2].test(all) ? '给出验证方法和结果。' : '解释实验的对照条件。',
-      sec > limit
-        ? '把次要实现细节留到问答。'
-        : sec < limit * 0.65
-          ? '用剩余时间举一个实际使用案例。'
-          : '保持当前陈述长度。',
-      fillers.length ? '用短暂停顿替代填充词。' : '',
-    ].join('')
-
-  const answers = log.slice(1)
-  const gaps = answers.filter((l) => ['待补验证', '数字待核'].includes(l.result.evidence))
-  const first = gaps[0] || answers.find((l) => l.result.evidence === '建议细化') || answers[0]
-  const clip = answers[0]?.question.row.case
-  const following = nextClip(clip)
-  const comparison =
-    clip?.stamp != null && answers[0].question.key === 'open'
-      ? `
- <article class="duel">
-  <div class="row"><h2>同题对照</h2>${detailButton(answers[0].question.row)}</div>
-  <b>${esc(clip.q)}</b>
-  <div class="pair">
-   <div><small>你的回答</small><p>${esc(answers[0].a)}</p>
-   ${answers[1] ? `<small>根据你回答产生的追问</small><p>${esc(answers[1].q)}</p>` : ''}</div>
-   <div><small>${clip.demo ? '虚构演练' : '导入字幕'} · 紧接着的一句</small><p>${esc(clip.after || '没有后续字幕')}</p>
-   ${
-     following
-       ? `<small>同来源 90 秒内的下一条提问</small><p>${esc(following.q)}</p>
-   <button id="train-next" class="alt">把这句设为下一次首问 →</button>`
-       : ''
-   }</div>
-  </div>
-  <small>字幕顺序只用于对照，不代表后一句正确，也不能证明下一问由它引起。</small>
- </article>`
-      : ''
-  const records = answers
-    .map(
-      ({ q, a, result, question }, index) => `
-  <article class="review-row">
-    <div class="row"><b>第 ${index + 1} 问　${esc(question.label)}</b>
-      <em class="${result.evidence === '待补验证' ? 'gap' : ''}">${result.evidence}</em></div>
-    <h3>${esc(q)}</h3>
-    <blockquote>你的回答　「${esc(result.quote)}」</blockquote>
-    <p>${esc(result.reason)} ${esc(result.hint)}</p>
-    <details><summary>核对材料与完整回答</summary>${detailButton(question.row)}${citations(question.row)}<p>${esc(a)}</p></details>
-  </article>`,
+  'import-qa': () => pick(importQuestions),
+  evidence: async (data) => {
+    const ref = JSON.parse(data)
+    const d =
+      ref.doc && project.versions.some((v) => v.files.includes(ref.doc))
+        ? await get('documents', ref.doc)
+        : docs.find((x) => x.name === ref.file)
+    const i = d?.pages.findIndex((p) => p.loc === ref.loc) ?? -1
+    if (d && i >= 0) previewDoc(d, i)
+    else modal(ref.file, `<small>${esc(ref.loc)}</small><p>${esc(ref.quote)}</p>`)
+  },
+  'source-item': (idx) => viewOrigin(bank()[+idx].case),
+  pick: (i) => {
+    const q = bank()[+i]
+    chosen = chosen === q.key ? '' : q.key
+    render(false)
+    toast(chosen ? '下次正式演练将优先问这一题。' : '恢复由评委选择首问。')
+  },
+  'practice-item': (i) => {
+    const item = bank()[+i]
+    return toBooth({
+      mode: 'answer',
+      item,
+      question: item.q,
+      goal: item.tag,
+      action: item.hint,
+      page: Math.max(
+        0,
+        docs[0].pages.findIndex((p) => p.loc === item.ref?.loc),
+      ),
+    })
+  },
+  'edit-question': (i) => {
+    const q = bank()[+i],
+      item = personalItem(q)
+    if (!item) return toast('数据核验题由原始记录生成，请在数据核验中修改。')
+    modal(
+      '整理题目',
+      `<label>问题<textarea name="q" required>${esc(q.q)}</textarea></label>
+   ${q.kind === 'history' ? `<label>历史回答<textarea name="a">${esc(q.a)}</textarea></label><details><summary>原始记录</summary><p>${esc(q.original)}\n${esc(q.originalAnswer)}</p></details>` : ''}
+   <label>负责人<input name="owner" maxlength="40" value="${esc(q.owner)}"></label>
+   <label>练习状态<select name="state">${['自动判断', '未练习', '待补充', '待复核', '已掌握'].map((k) => opt(k, k, item.reviewState || '自动判断')).join('')}</select></label>`,
+      async (a) => {
+        if (!a.q.trim()) throw Error('请填写问题。')
+        item.q = a.q.trim()
+        item.owner = a.owner.trim()
+        if (q.kind === 'history') item.a = a.a.trim()
+        item.reviewState = a.state === '自动判断' ? '' : a.state
+        item.reviewVersion = current().id
+        await save()
+        render(false)
+      },
     )
-    .join('')
-  $('report').innerHTML = `<div class="row heading"><h1>答辩评估报告</h1>
- <button id="again" class="alt">返回题库再练</button><button id="export">下载报告 ↓</button></div>
- <p>${judge}　·　已答 ${answers.length} 题　·　${d ? '模型评估内容与逻辑' : '本地规则估算'}，仅供练习</p>
- ${
-   first
-     ? `<div class="report-top"><div><small>优先复练　/　${esc(first.question.label)}</small>
-   <h2>${esc(first.q)}</h2><p>${esc(first.result.hint)}</p></div>
-   <button id="retry">重练这一问 →</button></div>`
-     : ''
- }
- ${comparison}
- ${auditPanel()}
- <div class="grid">
- <div><h2>逐轮复盘</h2>
- <p>${answers.length ? `${gaps.length} 处明确待补。标签按回答用词筛查，不能证明数字真实。` : '本次只提交了开场陈述。'}</p>
- ${records}
- <article><h3>陈述与原文对照</h3><p>开场陈述疑似未覆盖 ${missing.length} 处考点原句，改述也可能被标出。</p>
- ${sentences.map((s) => `<p>${omitted.has(s) ? '<mark>' + esc(s) + '</mark>' : esc(s)}</p>`).join('')}
- <h3>精简稿 · ${d ? '模型改写' : '原文摘选'}</h3><p>${esc(script)}</p></article></div>
- <aside><article><b>各维度得分 / 100</b><canvas id="chart" width="720" height="580" aria-label="${esc(
-   Object.entries(scores)
-     .map((pair) => pair.join(' '))
-     .join('，'),
- )}"></canvas>
- <p>陈述 ${sec} / ${limit} 秒　<mark>${sec > limit ? '超时 ' + (sec - limit) + ' 秒' : '未超时'}</mark></p>
- ${log[0].late ? `<p>超时后新增文本（估算）<mark>${esc(log[0].late)}</mark></p>` : ''}
- <p>填充词 ${fillers.length} 次　${esc(fillers.slice(0, 10).join('、'))}</p>
- <p>${rate ? '有效发声约 ' + rate + ' 字/分钟 · 静音后恢复 ' + pauses + ' 次' : '语音样本不足，未评估语速与停顿'}</p>
- <h3>改进建议</h3><p>${esc(advice)}</p>
- <details><summary>查看估算依据</summary><small>${d ? '模型判断内容与逻辑。' : '完整度按考点原句与陈述的连续双字匹配估算，逻辑按问题、方案、结果、连接词计分。'}时间按陈述用时占比，流畅度按填充词密度与停顿估算。语速按识别字数和有效发声时间估算。逐轮标签由本地规则给出。</small></details>
- </article></aside></div>
- <article><h3>答辩实录</h3>${log.map((l) => `<b>${esc(l.q)} · ${Math.round(l.sec)} 秒</b><p>${esc(l.a)}</p>`).join('')}</article>`
-  page(3)
-  radar(scores)
-  $('again').onclick = () => {
-    warn('')
-    page(1)
-  }
-  if ($('train-next'))
-    $('train-next').onclick = () =>
-      includeCase(makeCaseQuestion(following, rankSources([following], excerpts(trainingBlocks))[0].ref))
-  if (first)
-    $('retry').onclick = () => {
-      $('selection').value = String(first.question.row.id)
-      $('selection').onchange()
-      log = [log[0]]
-      pauses = voiced = heard = 0
-      warn('已沿用原陈述。复练从选中的问题开始，后续按新回答追问。')
-      page(2)
-      turn({ ...first.question, retry: true })
-    }
-  $('export').onclick = () =>
-    download(
-      '答辩评估',
-      [
-        `${contest} · ${judge} · ${d ? '模型辅助' : '本地规则估算'}，仅供练习`,
-        Object.entries(scores)
-          .map((x) => x.join(' '))
-          .join('　'),
-        `开场陈述（${sec} / ${limit} 秒）\n${talk}`,
-        log[0].late ? '超时后新增文本（估算）　' + log[0].late : '',
-        `填充词 ${fillers.length} 次　${rate ? '约 ' + rate + ' 字/分钟，停顿 ' + pauses + ' 次' : '语音样本不足'}`,
-        dossier,
-        advice,
-        '陈述疑似遗漏\n' + (missing.join('\n') || '无'),
-        '精简稿\n' + script,
-        ...answers.map((l, i) =>
-          [
-            `第 ${i + 1} 问 · ${l.question.label} · ${Math.round(l.sec)} 秒`,
-            l.q,
-            ...sourceLines(l.question.row),
-            '回答　' + l.a,
-            l.result.evidence + '　' + l.result.reason,
-            l.result.hint,
-          ].join('\n'),
-        ),
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
+  },
+  split: (idx) => {
+    const q = bank()[+idx],
+      item = personalItem(q)
+    modal(
+      '拆分历史原题',
+      `<label>第一问<textarea name="one" required>${esc(q.q)}</textarea></label><label>第二问<textarea name="two" required></textarea></label>`,
+      async (a) => {
+        if (!a.one.trim() || !a.two.trim()) throw Error('请填写两个问题。')
+        item.q = a.one.trim()
+        project.bank.push({ ...item, key: uid(), q: a.two.trim(), a: '', parent: item.q })
+        await save()
+        render(false)
+      },
+      '拆分',
     )
-}
+  },
+  merge: (idx) => {
+    const item = personalItem(bank()[+idx])
+    const candidates = project.bank.filter((q) => q !== item && !q.removed && q.kind === 'history')
+    if (!candidates.length) return toast('还需要另一条历史原题。')
+    modal(
+      '合并问答',
+      `<p>${esc(item.q)}</p><label>合并到其后<select name="key">${candidates.map((q) => opt(q.key, q.q)).join('')}</select></label>`,
+      async (a) => {
+        const to = candidates.find((q) => q.key === a.key)
+        item.q += ' ' + to.q
+        item.a = [item.a, to.a].filter(Boolean).join('\n')
+        item.other = to.ref
+        to.removed = true
+        await save()
+        render()
+      },
+      '合并',
+    )
+  },
+  'confirm-version': (idx) => {
+    const item = personalItem(bank()[+idx])
+    modal(
+      '确认题目仍适用',
+      `<p>${esc(item.q)}</p><p>请确认本版材料仍然支持这道练习题。原有来源将保留。</p>`,
+      async () => {
+        item.version = current().id
+        await save()
+        render(false)
+      },
+      '已核对',
+    )
+  },
+  'delete-question': async (i) => {
+    const item = personalItem(bank()[+i])
+    if (!item) return
+    item.removed = true
+    if (chosen === item.key) chosen = ''
+    await save()
+    render(false)
+  },
+})
+init()

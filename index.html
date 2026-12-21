@@ -3,107 +3,31 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>答练 · AI 赛事答辩训练</title>
+<title>答练 · 项目答辩陪练</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="/research/research.css">
+<link rel="stylesheet" href="studio.css">
 </head>
 <body>
-<header><div>
-  <strong><i><svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M4 12v4m5-8v12m5-16v20m5-16v12m5-8v4"/></svg></i>答练</strong>
-  <nav aria-label="训练进度"></nav>
-  <div class="mode"><small id="mode" hidden></small><button id="help" class="round" aria-label="训练帮助" title="训练帮助">?</button></div>
-</div></header>
-<main>
-<div id="notice" role="status" aria-live="polite"></div>
-<section id="setup" aria-labelledby="material-title">
-  <div class="studio-layout">
-    <div class="prepare">
-      <h1 id="material-title" tabindex="-1">先添加你的项目材料</h1>
-      <p>上传答辩稿、PPT 或项目文档，也可以直接粘贴项目介绍。</p>
-      <div class="switch" aria-label="材料导入方式">
-        <button id="from-file" aria-pressed="true">上传文件</button>
-        <button id="paste" aria-pressed="false">粘贴文字</button>
-      </div>
-      <input type="file" id="file" multiple accept=".pdf,.docx,.pptx,.txt,.md" hidden>
-      <button id="drop" type="button" aria-describedby="types">
-        <svg width="68" height="55" viewBox="0 0 68 55" fill="none" aria-hidden="true">
-          <rect x="6" y="12" width="31" height="37" rx="6" fill="#cbd6ff" transform="rotate(-14 6 12)"/>
-          <rect x="34" y="5" width="31" height="38" rx="6" fill="#a0b2ff" transform="rotate(12 34 5)"/>
-          <rect x="16" y="3" width="36" height="46" rx="6" fill="#fff" stroke="#b7c8ff"/>
-          <path d="M24 13h20M24 20h15M24 27h9" stroke="#b2c4ff" stroke-width="3.5" stroke-linecap="round"/>
-          <circle cx="48" cy="39" r="14" fill="#3252ef"/><path d="M48 46V32m-5 5 5-5 5 5" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2"/>
-        </svg>
-        <b id="filename">拖入文件，或<span>点击选择</span></b>
-        <small id="types">PDF、PPTX、DOCX、TXT、MD · 最多 8 份，每份 15 MB 以内</small>
-      </button>
-      <textarea id="source" aria-label="项目文本" hidden maxlength="500000" placeholder="介绍你们在解决什么问题、用了什么方法，以及目前做到了哪一步。"></textarea>
-      <div class="row metadata"><small id="count" role="status"></small>
-        <button class="link" hidden id="restore">还原原文</button>
-        <button class="link" id="view-source" hidden>核对原文</button>
-        <button class="link subtle" id="clear-material" hidden>清空</button>
-      </div>
-      <div class="category"><label for="contest">答辩场景</label><select id="contest"></select></div>
-      <button id="advance" disabled>下一步，接入模型　→</button>
-      <small class="local-note">材料在本机提取。确认接入前，不会发送给模型。</small>
-    </div>
-    <aside class="hero" aria-label="训练流程">
-      <img src="studio.png" alt="">
-      <div class="poster-body">
-        <h2>用自己的项目练答辩</h2>
-        <p>先做限时陈述，再回答评委追问。<br>结束后，对照原稿复盘每一次回答。</p>
-      </div>
-    </aside>
-  </div>
-</section>
-<section id="connect" hidden aria-labelledby="connect-title">
-  <article class="connect-card">
-    <div class="row"><h1 id="connect-title" tabindex="-1">接入答辩模型</h1><button class="link" id="edit-material">返回修改材料</button></div>
-    <p>模型会根据你的材料出题，沿着你的回答追问，并在结束后给出反馈。</p>
-    <div class="summary-file">
-      <b id="file-summary"></b><small id="project-size"></small>
-      <div id="focus" aria-label="本场评审重点"></div>
-    </div>
-    <div id="detect-status" role="status">正在检查本机的接入方式…</div>
-    <form id="provider-form" hidden autocomplete="off">
-      <fieldset id="connect-fields">
-        <legend>选择接入方式</legend>
-        <div id="provider-options"></div>
-        <div id="manual-fields" hidden>
-          <label>Chat Completions 接口地址<input id="api-url" type="url" autocomplete="off" placeholder="https://…/v1/chat/completions"></label>
-          <div class="row"><label>模型名称<input id="api-name" autocomplete="off" maxlength="100" placeholder="服务商提供的模型标识"></label>
-          <label>API Key<input id="api-key" type="password" autocomplete="off" maxlength="2048" placeholder="仅本轮使用"></label></div>
-          <small>密钥只用于本轮请求，不写入项目、浏览器存储或研究记录。</small>
-        </div>
-        <p id="data-note"></p>
-        <button id="build" type="submit">确认接入并生成题库　→</button>
-      </fieldset>
-    </form>
-    <button class="link" id="offline">暂不接入，用本地规则出题</button>
-  </article>
-</section>
-<div id="extras" hidden>
-  <span>补充题目</span>
-  <button id="research" class="link">自主研究</button>
-  <button id="audit-entry" class="link"><span id="audit-name">核验实验数据</span></button>
-  <button id="observe" class="link">从字幕选题</button>
+<div id="shell">
+ <header id="site"><div><strong class="brand"><i><svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M4 12v4m5-8v12m5-16v20m5-16v12m5-8v4"/></svg></i>答练</strong>
+  <nav id="navigation" aria-label="项目导航"></nav>
+  <div class="actions" id="account"></div>
+ </div></header>
+ <main id="main" tabindex="-1"></main>
 </div>
+<div id="theater" hidden></div>
+<dialog id="panel" aria-label="操作面板"></dialog>
 <dialog id="audit" aria-label="实验数据核验"></dialog>
-<dialog id="helper" aria-label="训练帮助"><div class="row"><h2>训练帮助</h2><button class="icon-close" id="dismiss" aria-label="关闭">×</button></div>
- <p>1. 提交自己的项目文件或文字介绍，检查提取的内容。</p>
- <p>2. 选择本机 Codex 或兼容模型接口，确认后生成题目。也可以只用本地规则。</p>
- <p>3. 选好首问和时长就能进入答辩。自主研究、数据核验和字幕选题都可以按需添加。</p>
- <p>4. 按 Ctrl + Enter 提交回答，按 Esc 关闭弹窗。刷新后本轮训练和手动填写的密钥会清空。浏览器语音识别可能联网。</p>
-</dialog>
-<section hidden id="bank"></section>
-<section hidden id="room"></section>
-<section hidden id="report"></section>
-</main>
 <dialog id="watch" aria-label="本地字幕"></dialog>
 <dialog id="origin" aria-label="来源核对"></dialog>
-<dialog id="context" aria-labelledby="ctx-title">
-  <div class="row"><h2 id="ctx-title">材料原文</h2><button id="close" class="alt">关闭</button></div>
-  <div id="passage"></div>
-</dialog>
+<div id="toast" role="status" hidden></div>
+<div id="tools" hidden>
+  <button id="research" class="soft" title="按目标检索公开资料，在观察页跟进变化">自主研究与 Watch</button>
+  <button id="audit-entry" class="soft"><span id="audit-name">核验实验数据</span></button>
+  <button id="observe" class="soft">从字幕选题</button>
+</div>
+<input id="file" type="file" multiple accept=".pdf,.docx,.pptx,.txt,.md" hidden>
 <script type="module" src="app.js"></script>
 </body></html>

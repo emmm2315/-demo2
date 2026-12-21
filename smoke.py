@@ -1,13 +1,18 @@
 """Browser integration, using an isolated origin. No external model or microphone."""
 
+import os
+import tempfile
 import threading
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright
 
 import server
+from booth import Studio
+from research.service import Service
 
 
 def fixture(ext):
@@ -37,284 +42,292 @@ def fixture(ext):
 
 
 def run(browser, base):
-    t = browser.new_page(viewport={"width": 1366, "height": 900})
-    t.set_default_timeout(4500)
+    context = browser.new_context(
+        viewport={"width": 1366, "height": 900}, permissions=["microphone", "camera"]
+    )
+    t = context.new_page()
+    t.set_default_timeout(6500)
     errors = []
+    calls = []
     t.on("pageerror", lambda e: errors.append(str(e)))
-    network = []
-    t.on("request", lambda req: network.append(req.url.split("/")[-1]))
-    t.route("**/config", lambda r: r.fulfill(json={"codex": "ready", "configured": None}))
+    t.on("request", lambda r: calls.append(r.url.split("/")[-1]))
     t.goto(base)
 
+    def op(name):
+        t.locator(f'[data-op="{name}"]:visible').first.click()
+
+    def done():
+        t.click("#modal-submit")
+        t.wait_for_selector("#panel", state="hidden")
+
     def fit():
-        for width in (360, 390, 768, 1024, 1366):
-            t.set_viewport_size({"width": width, "height": 850})
-            assert t.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
+        for w in (360, 390, 760, 980, 1366):
+            t.set_viewport_size({"width": w, "height": 850})
+            assert t.evaluate("document.documentElement.scrollWidth<=innerWidth"), (
+                w,
+                t.inner_text("body")[:70],
+            )
 
-    def download(button):
-        with t.expect_download() as dl:
-            t.click(button)
-        return dl.value.path().read_text(encoding="utf8")
+    def upload(button, files):
+        with t.expect_file_chooser() as chooser:
+            op(button)
+        chooser.value.set_files(files)
 
-    def submit(text):
-        t.fill("#answer", text)
-        old_box = t.query_selector("#answer")
-        t.press("#answer", "Control+Enter")
-        old_box.wait_for_element_state("hidden")
+    def recording():
+        t.click("#test-device")
+        t.wait_for_function("document.querySelector('#preview-feed')?.videoWidth>0")
+        if t.is_checked("#transcribe"):
+            t.uncheck("#transcribe")
+        if t.is_checked("#screening"):
+            t.uncheck("#screening")
+        t.uncheck("#read-q")
+        assert t.is_disabled("#begin-take")
+        t.check("#consent")
+        t.click("#begin-take")
+        t.wait_for_selector(".record-state.recording")
 
-    fit()
-    assert t.is_disabled("#advance") and t.locator(".question").count() == 0
-    assert t.is_hidden("#research") and t.is_hidden("#audit-entry") and t.is_hidden("#observe")
-    assert "知课" not in t.inner_text("body") and "专属题库" not in t.inner_text("body")
-    t.click("#paste")
-    t.fill("#source", "太短")
-    assert t.is_disabled("#advance")
-    assert "config" not in network
-    t.fill("#source", "我们采用 RAG 检索增强生成，提供可核对的课件出处。\n平均检索时间缩短了 35%。")
-    t.click("#advance")
-    t.wait_for_selector("#provider-form")
-    fit()
-    assert "bank" not in network and t.is_hidden("#bank")
-    assert t.is_checked("input[value=codex]")
-    t.click("#edit-material")
-    assert "35%" in t.input_value("#source")
-    t.click("#advance")
-    t.click("#offline")
-    t.wait_for_selector("#start")
-    assert not t.locator(".audit-summary").count() and "bank" not in network
-    t.click("#audit-entry")
-    assert t.input_value("#pairs") == ""
-    t.fill(
-        "#pairs",
-        "编号,原值,新值\nA01,100,82\nA02,100,85\nA03,100,79\nA04,100,81\nA05,100,76\nA06,100,80\nA07,100,70\nA08,300,97",
-    )
-    t.click("#attach")
-    t.wait_for_selector(".audit-summary")
-    fit()
-    assert "35%" in t.inner_text(".audit-summary")
-    t.click("#bank .show-audit")
-    assert "A08" in t.inner_text(".sensitivity") and "21%" in t.inner_text(".sensitivity")
-    t.click('[data-probe="1"]')
-    assert "A02" in t.inner_text(".probe")
-    fit()
-    t.keyboard.press("Escape")
-    t.fill("#owner0", "技术组")
-    booklet = download("#save")
-    assert "技术组" in booklet and "第 2 行" in booklet
-    t.click("#start")
-    submit("我们采用 RAG 技术检索课件，统计了检索时间。")
-    assert "8 对记录" in t.inner_text("#room h2")
-    submit("我们测试的平均降幅是 67%。")
-    assert "67%" in t.inner_text("#room h2")
-    submit("原始测试记录显示降幅是 35%。")
-    assert "A08" in t.inner_text("#room h2")
-    submit("我还没做对照实验。")
-    fit()
-    report = download("#export")
-    assert all(x in report for x in ("67%", "数字待核", "21%", "第 2 行", "A08"))
-    t.click("#retry")
-    assert "8 对记录" in t.inner_text("#room h2")
-    t.once("dialog", lambda dlg: dlg.accept())
-    t.click('nav [data-page="1"]')
-    t.select_option("#selection", label="02 · 检索可靠性")
-    t.click("#start")
-    for idx, answer in enumerate(
-        ["我们采用RAG检索增强生成", "我们设置相似度阈值为0.8", "还没有做过实验", "计划在100条样本上测试"]
-    ):
-        submit(answer)
-        if idx == 1:
-            assert "阈值" in t.inner_text("#room h2")
-        if idx == 2:
-            assert "最小验证" in t.inner_text("#room h2")
-    assert "验证计划" in t.inner_text("#report")
-    t.click("#again")
-    t.click("#observe")
-    assert not t.locator("#watch-demo").count()
-    for expected in ("新增 3 句", "新增 0 句"):
-        t.click("#load-cues")
-        t.fill("#clip-label", "测试字幕")
-        t.fill(
-            "#cue-text",
-            "1\n00:00:10,000 --> 00:00:12,000\n评委：检索怎么防止错引？\n\n2\n00:00:13,000 --> 00:00:15,000\n选手：拒答。\n\n3\n00:00:20,000 --> 00:00:23,000\n评委：如果换一门课还有效吗？\n\n4\n00:00:26,000 --> 00:00:29,000\n如何验证？",
+    def end():
+        t.click("#end-defense")
+        done()
+        t.wait_for_selector("#assessment", timeout=20000)
+
+    def answer(words):
+        t.fill("#manual-answer", words)
+        t.click("#reply")
+        t.wait_for_selector("#question")
+
+    def finished_sessions():
+        return t.evaluate(
+            """async()=>{ const {list}=await import('./library.mjs'); return list('sessions') }"""
         )
-        t.click("#parse")
-        assert expected in t.inner_text("#watch-status")
 
-    t.click("#load-cues")
-    t.fill("#clip-label", "")
-    vtt = "WEBVTT\n\n00:00.200 --> 00:00.600\n<v 评委>为什么选择向量检索？"
-    t.set_input_files("#subtitle", {"name": "时间轴.vtt", "mimeType": "text/vtt", "buffer": vtt.encode()})
-    t.wait_for_function('document.getElementById("cue-text").value.includes("检索")')
-    t.click("#parse")
-    clip = t.locator(".watch-row").filter(has_text="导入字幕 · 时间轴")
-    clip.locator("[data-inspect]").click()
-    # One second of blank test video. No camera or capture of the user's screen.
-    import subprocess
-
-    import imageio_ffmpeg
-
-    movie = subprocess.check_output(
-        [
-            imageio_ffmpeg.get_ffmpeg_exe(),
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=black:size=160x120:rate=25:duration=1",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "frag_keyframe+empty_moov",
-            "-f",
-            "mp4",
-            "pipe:1",
-        ]
-    )
-    t.set_input_files("#video-file", {"name": "test.mp4", "mimeType": "video/mp4", "buffer": movie})
-    t.wait_for_function('document.querySelector("video").readyState >= 1')
-    t.click("#seek")
-    t.wait_for_function('Math.abs(document.querySelector("video").currentTime-.2)<.01')
-    t.keyboard.press("Escape")
-    clip.locator("[data-choose]").click()
-    assert t.input_value("#owner1") == "技术组"
-    t.click("#start")
-    submit("我们采用向量检索。")
-    assert "为什么选择向量检索" in t.inner_text("#room h2")
-    t.once("dialog", lambda dlg: dlg.accept())
-    t.click('nav [data-page="1"]')
-    t.click("#observe")
-    t.locator(".watch-row").filter(has_text="00:00:10").locator("[data-choose]").first.click()
-    t.click("#start")
-    submit("项目帮助学生检查引用。")
-    t.click("#room [data-origin]")
-    assert "提交后可在复盘" in t.inner_text("#origin")
-    t.keyboard.press("Escape")
-    submit("我们设置相似度阈值。")
-    submit("目前还没做过实验。")
-    submit("下一步计划补一个对照组。")
-    assert "如果换一门课" in t.inner_text(".duel")
-    t.click("#train-next")
-    assert "如果换一门课" in t.locator(".question").first.inner_text()
-
-    t.evaluate("""() => {
-      window.testFile=new File(['1\\n00:00:02,100 --> 00:00:03,900\\n如何验证结果？'],'sample.srt')
-      window.showDirectoryPicker=async()=>({name:'测试目录',async *entries(){
-        yield ['sample.srt',{kind:'file',getFile:async()=>window.testFile}]
-      }})
-    }""")
-    t.click("#observe")
-    t.click("#folder")
-    t.wait_for_function('document.querySelector("#watch-status").innerText.includes("新增 1 句")')
-    t.click("#scan")
-    t.wait_for_function('document.querySelector("#watch-status").innerText.includes("新增 0 句")')
-    t.keyboard.press("Escape")
-    t.evaluate("""() => {
-      window.testFile=new File([window.testFile,'\\n\\n2\\n00:00:04,000 --> 00:00:04,500\\n数据来自哪里？'],'sample.srt')
-      window.dispatchEvent(new Event('focus'))
-    }""")
-    t.wait_for_function('document.querySelector("#observe").textContent.includes("1")')
-    t.click("#observe")
-    t.click("#detach")
-    t.keyboard.press("Escape")
-    t.click("#back")
-    assert t.locator(".question").count() == 0 and t.is_hidden("#research")
-    t.set_input_files("#file", [fixture("pptx"), fixture("docx")])
-    t.wait_for_function('document.getElementById("source").value.includes("92%")')
-    t.click("#advance")
-    t.click("#offline")
-    assert t.locator(".case-source").count() == 0 and t.locator(".audit-summary").count() == 0
-    card = t.locator(".question").filter(has_text="口径核对")
-    assert "幻灯片 1" in card.inner_text() and "第 2 段" in card.inner_text()
-    card.locator(".cite").first.click()
-    assert "96%" in t.inner_text("#passage mark")
-    t.click("#close")
-    t.click("#back")
-    t.click("#paste")
-    t.fill("#source", "我们测试了两种算法，耗时缩短了35%。\n<script>throw 1</script>")
-    t.click("#advance")
-    t.click("#offline")
-    t.click("#audit-entry")
-    t.fill("#pairs", "A,1,1\nA,2,1")
-    assert t.is_disabled("#attach")
-    t.set_input_files(
-        "#csv-file",
-        {"name": "data.csv", "mimeType": "text/csv", "buffer": b"id,before,after\nA,100,75\nB,100,55"},
-    )
-    t.wait_for_selector("#attach:enabled")
-    t.fill("#target", "40")
-    assert "未达到" in t.inner_text("#out")
-    t.click("#attach")
-    t.wait_for_selector(".audit-summary")
-    assert "自设目标" in t.inner_text("#bank")
-    t.click("#back")
-    t.set_input_files("#file", str(Path(__file__).with_name("ai.md")))
-    t.wait_for_function('document.getElementById("source").value.includes("项目二")')
-    t.set_input_files("#file", {"name": "invalid.pdf", "mimeType": "application/pdf", "buffer": b""})
-    t.wait_for_selector("#notice:not(:empty)")
-    assert "项目二" in t.input_value("#source")
-    # Controlled model path. An invalid citation must not replace an original one.
-
-    t.route(
-        "**/bank",
-        lambda r: r.fulfill(
-            json={
-                "items": [
-                    {"id": 1, "quote": "虚构的来源", "q": "虚构问题", "hint": "hint", "follow": "follow"}
-                ]
-            }
-        ),
-    )
-    t.route("**/ask", lambda r: r.fulfill(json={"q": "虚构追问", "anchor": "从未说过"}))
+    t.wait_for_selector("#create")
+    assert t.is_disabled("#create") and "bank" not in calls
+    fit()
+    upload("new-file", [fixture("docx"), fixture("pptx")])
+    t.fill("#project-name", "演练项目")
+    t.click("#create")
+    done()
+    assert "96%" in t.inner_text("#deck-preview")
+    fit()
     t.reload()
-    t.click("#paste")
-    t.fill("#source", "课程项目采用 RAG 检索增强生成，降低错引。")
-    t.click("#advance")
-    t.click("#build")
-    t.wait_for_selector("#notice:has-text('缺少可核对的原文')")
-    assert t.is_visible("#connect") and not t.locator(".question").count()
-
-    def valid_request(route):
-        data = route.request.post_data_json
-        assert data["connection"]["kind"] == "manual"
-        first = data["candidates"][0]
-        route.fulfill(
-            json={"items": [{**first, "q": "模型提出的问题？", "hint": "准备依据", "follow": "证据？"}]}
+    t.wait_for_selector("#direct")
+    assert not t.is_visible("#panel")
+    op("direct")
+    t.fill("#talk-limit", "4")
+    op("lobby-model")
+    t.wait_for_selector("#modal-submit")
+    op("closePanel")
+    assert t.input_value("#talk-limit") == "4"
+    op("lobby-model")
+    done()
+    assert t.input_value("#talk-limit") == "4"
+    recording()
+    assert t.is_visible("#end-talk") and not t.is_visible("#question")
+    assert "report" not in calls and "judge" not in calls
+    assert not t.locator(".cite:visible").count()
+    t.fill("#manual-answer", "准确率从 85% 提升至 95%。")
+    t.wait_for_timeout(1100)
+    op("next")
+    t.fill("#manual-answer", "项目通过向量检索核对来源。")
+    t.wait_for_timeout(850)
+    op("prev")
+    t.wait_for_timeout(520)
+    op("end-talk")
+    t.wait_for_selector("#question")
+    assert "85%" in t.inner_text("#question")
+    op("magnify")
+    assert t.locator(".magnified").count() == 1
+    op("magnify")
+    answer("来源是一篇论文，我们自己测的是95%。")
+    assert "同一组" in t.inner_text("#question")
+    answer("不一样，但任务相同。")
+    assert "结论" in t.inner_text("#question")
+    t.fill("#manual-answer", "这两个数据集不能直接比较。")
+    op("end-defense")
+    op("closePanel")
+    assert t.is_visible("#question") and "report" not in calls
+    end()
+    t.wait_for_function("Number.isFinite(document.querySelector('#player')?.duration)")
+    assert calls.count("finish") == 1
+    assert "材料待补" in t.inner_text(".judgment")
+    history = finished_sessions()
+    assert len(history) == 1 and history[0]["confirmed"] and history[0]["count"] >= 1
+    assert len(history[0]["pages"]) == 3
+    assert t.locator(".chapter").count() == 6
+    t.locator(".chapter").nth(1).click()
+    t.wait_for_function("document.getElementById('page-status').textContent.includes('幻灯片 2')")
+    assert (
+        abs(
+            t.evaluate("document.getElementById('player').currentTime")
+            - history[0]["pages"][1]["at"] / 1000
         )
-
-    t.unroute("**/bank")
-    t.route("**/bank", valid_request)
-    t.check("input[value=manual]")
-    t.fill("#api-name", "test-model")
-    t.fill("#api-url", "https://example.test/v1/chat/completions")
-    t.fill("#api-key", "unit-test")
-    t.click("#build")
-    t.wait_for_selector("#start:visible")
-    assert "模型提出的问题" in t.inner_text("#bank") and not t.input_value("#api-key")
-    t.click("#start")
-    submit("我们的系统使用RAG。")
-    submit("阈值取0.8。")
-    assert "阈值" in t.inner_text("#room h2")
-    t.once("dialog", lambda d: d.accept())
-    t.click('nav [data-page="0"]')
-    t.once("dialog", lambda d: d.accept())
-    t.click("#clear-material")
-    assert not t.input_value("#source") and t.is_disabled("#advance")
-    assert t.locator(".question").count() == 0 and not t.input_value("#api-key")
+        < 0.25
+    )
+    t.locator(".chapter").first.click()
+    op("change-section")
+    t.select_option("#edit-type", "split")
+    done()
+    t.wait_for_function("document.querySelectorAll('.chapter').length===7")
+    op("change-section")
+    t.select_option("#edit-type", "merge")
+    done()
+    t.wait_for_function("document.querySelectorAll('.chapter').length===6")
+    fit()
+    op("retry-piece")
+    op("previous")
+    t.wait_for_function("document.querySelector('#previous-take')?.readyState>0")
+    assert "85%" in t.inner_text("#prior-media")
+    t.select_option("#capture-mode", "text")
+    assert not t.locator("#previous-take").count()
+    t.check("#consent")
+    t.click("#begin-take")
+    t.fill("#manual-answer", "重新讲解研究目的与测试场景。")
+    op("end-defense")
+    done()
+    t.wait_for_selector(".compare-takes")
+    assert len(finished_sessions()) == 2
+    op("correct")
+    t.fill("textarea[name=word0]", "校对后的讲解内容。")
+    done()
+    assert "校对后" in t.inner_text(".spoken")
+    op("all-takes")
+    t.locator("[data-op=open-record]").last.click()
+    t.wait_for_selector("#player")
+    t.locator(".chapter").nth(3).click()
+    op("retry-piece")
+    t.select_option("#capture-mode", "text")
+    t.uncheck("#read-q")
+    t.check("#consent")
+    t.click("#begin-take")
+    t.wait_for_selector("#question")
+    assert "85%" in t.inner_text("#question")
+    t.fill("#manual-answer", "数据集不同，不能比较，只能说明本组结果。")
+    op("reply")
+    end()
+    assert "比较限制" in t.inner_text(".compare-takes")
+    assert len(finished_sessions()) == 3
+    t.locator("[data-key=home]").click()
+    upload(
+        "more-files", {"name": "新版.pptx", "mimeType": "application/octet-stream", "buffer": b"broken"}
+    )
+    t.wait_for_selector("#modal-submit")
+    assert "未能读取" in t.inner_text("#panel")
+    done()
+    updated = fixture("pptx")
+    updated["name"] = "V2.pptx"
+    # Different content, same slide order. Keep the old version alive.
+    updated["buffer"] += b"rev2"
+    upload("more-files", updated)
+    t.get_by_text("V2.pptx", exact=True).first.wait_for()
+    assert "V2" in t.inner_text(".active-file")
+    t.locator("#navigation [data-key=records]").click()
+    t.locator("[data-op=open-record]").last.click()
+    t.wait_for_selector("#player")
+    assert "V1" in t.inner_text("#page-status")
+    t.locator("[data-key=prep]").click()
+    t.locator("[data-key=outline]").click()
+    t.locator("#outline-form input").first.fill("保留这段")
+    t.click("#outline-form button.primary")
+    t.locator("[data-key=time]").click()
+    t.fill("#time-form input[name=minutes]", "3")
+    t.click("#time-form .primary")
+    t.locator("[data-key=qa]").click()
+    fit()
+    t.locator("[data-op=filter][data-key=onsite]").click()
+    assert not t.is_visible(".bank-list")
+    assert t.locator("[data-op=go-to-question]").count() >= 4
+    fit()
+    t.locator("[data-op=go-to-question]").last.click()
+    t.wait_for_selector("#player")
+    t.wait_for_function("document.querySelector('#player').currentTime>0")
+    assert "V1" in t.inner_text("#page-status")
+    assert "追加追问" in t.inner_text("#assessment")
+    assert "两个数据集" in t.inner_text(".spoken")
+    t.locator("[data-key=prep]").click()
+    t.locator("[data-key=qa]").click()
+    t.locator("[data-op=filter][data-key=all]").click()
+    t.click("#research")
+    t.wait_for_selector("#research-goal")
+    t.keyboard.press("Escape")
+    t.click("#observe")
+    t.click("#load-cues")
+    t.fill("#clip-label", "实录")
+    t.fill("#cue-text", "1\n00:00:01,000 --> 00:00:02,000\n评委：有哪些部署条件？")
+    t.click("#parse")
+    t.locator("[data-choose]").first.click()
+    t.wait_for_selector('.bank-question:has-text("有哪些部署条件")')
+    t.click("#audit-entry")
+    t.fill("#target", "30")
+    t.fill("#pairs", "A,100,70\nB,100,65")
+    t.click("#attach")
+    t.wait_for_selector('.bank-question:has-text("实验复算")')
+    # Attaching an audit must never silently overwrite a deliberately selected first question.
+    assert "有哪些部署条件" in t.inner_text(".bank-question.picked")
+    t.locator(".bank-question.picked [data-op=pick]").click()
+    assert not t.locator(".bank-question.picked").count()
+    upload(
+        "import-qa",
+        {
+            "name": "past.txt",
+            "mimeType": "text/plain",
+            "buffer": "评委：如何控制变量？\n答：固定样本。\n追问：能复算吗？".encode(),
+        },
+    )
+    t.wait_for_selector('.bank-question:has-text("能复算吗")')
+    assert "接续原题" in t.inner_text("main")
+    op("direct")
+    assert t.input_value("#talk-limit") == "3"
+    t.select_option("#capture-mode", "video")
+    t.select_option("#people", "2")
+    assert "全体成员" in t.inner_text("#consent-label")
+    recording()
+    assert not t.locator("#tools:visible").count()
+    t.select_option("#speaker", "1")
+    t.fill("#manual-answer", "有 500 名用户。")
+    t.select_option("#speaker", "2")
+    t.fill("#manual-answer", "其中有50人参加试用。")
+    context.set_offline(True)
+    t.wait_for_timeout(2100)
+    t.click("#end-talk")
+    t.wait_for_selector("#question")
+    assert "500" in t.inner_text("#question")
+    t.fill("#manual-answer", "500 人是注册用户，其中 50 人参与试用。")
+    end()
+    assert "尚未完成同步" in t.inner_text("main")
+    context.set_offline(False)
+    t.wait_for_selector("#sync-notice", state="detached", timeout=14000)
+    assert "已解释" in t.inner_text(".log-row:last-child") or any(
+        x.get("judgment", {}).get("status") == "resolved"
+        for x in max(finished_sessions(), key=lambda s: s["created"])["segments"]
+    )
+    op("remove-take")
+    done()
+    t.wait_for_selector("[data-op=open-record]")
+    assert len(finished_sessions()) == 3
     assert not errors, errors
-    t.close()
+    context.close()
 
 
 if __name__ == "__main__":
-    server.key = None
-    with server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) as http, sync_playwright() as pw:
-        threading.Thread(target=http.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(channel="msedge")
-        try:
-            run(browser, f"http://127.0.0.1:{http.server_port}")
-        finally:
-            browser.close()
-            http.shutdown()
-    print("PASS: D2 citations, paired audit, adaptive questions, retries, fallback and downloads")
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        patch.dict(os.environ, {"DAL_HOME": tmp, "RESEARCH_HOME": tmp}),
+    ):
+        server.studio = Studio(Path(tmp))
+        server.research = Service("test", "test")
+        with server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) as http, sync_playwright() as p:
+            threading.Thread(target=http.serve_forever, daemon=True).start()
+            browser = p.chromium.launch(
+                channel="msedge",
+                headless=True,
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+            )
+            try:
+                run(browser, f"http://127.0.0.1:{http.server_port}")
+            finally:
+                browser.close()
+                http.shutdown()
+    print(
+        "PASS: both routes, consent, recording, multi-speaker questions, seeking, report, practice, versions, offline sync, deletion, Watch"
+    )

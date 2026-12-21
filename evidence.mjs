@@ -49,7 +49,7 @@ const topics = [
     'hardware',
     '硬件边界',
     /传感器|单片机|树莓派|麦克风阵列|ESP32|硬件/i,
-    '哪个硬件环节对最终效果影响最大？它失效时系统如何继续运行？',
+    '最关键的硬件环节失效时，系统如何继续运行？',
     '如何在现场复现一次故障，并测出恢复需要多久？',
     '展示实测条件、故障触发方式与恢复记录，分开说明模拟和真机结果。',
   ],
@@ -57,7 +57,7 @@ const topics = [
     'privacy',
     '数据权限',
     /隐私|权限|个人信息|敏感数据|匿名|脱敏/,
-    '哪些信息必须离开用户设备？用户撤回授权后会清理哪些副本？',
+    '用户撤回授权后，系统会清理哪些数据副本？',
     '怎么验证另一位成员无法读到未授权的内容？',
     '用一条数据说明采集、传输、保存、删除的范围，准备越权访问测试。',
   ],
@@ -73,7 +73,7 @@ const topics = [
     'model',
     '模型选择',
     /大模型|深度学习|神经网络|算法|分类器|人工智能|\bAI\b/i,
-    '为什么这里需要这个方法？和最简单的规则相比，它具体改善了哪一步？',
+    '和最简单的规则相比，这种方法具体改善了哪一步？',
     '更换输入分布或模型不可用时，哪些结果还可信？',
     '给出同一测试集上的基线、额外成本和一个失败样本。',
   ],
@@ -81,7 +81,7 @@ const topics = [
     'business',
     '商业验证',
     /付费|商业模式|成本|营收|定价|毛利|订阅/,
-    '谁会为这项服务付费，一次真实使用的成本如何计算？',
+    '一次真实使用的成本如何计算？',
     '使用量翻倍，哪项费用可能先超过收入？',
     '区分付费意愿与真实订单，列出固定费用、单次成本和估算条件。',
   ],
@@ -89,7 +89,7 @@ const topics = [
     'users',
     '用户需求',
     /用户|学生|老人|教师|团队|患者|客户|痛点|面向/,
-    '哪条观察能证明这群人会持续使用？他们现在用什么办法解决？',
+    '哪条观察能证明这群人会持续使用？',
     '如何区分初次试用的新鲜感和长期需求？',
     '讲一个具体用户在使用前后的变化，准备访谈或留存记录。',
   ],
@@ -99,6 +99,59 @@ const amounts = /\d+(?:\.\d+)?\s*(?:[%％]|毫秒|秒|分钟|人|位|名|组|份
 const plans = /计划|预计|拟将|希望|目标是|预期|力争|有望|尚未|预计可/
 const metricPattern =
   /(准确率|正确率|精确率|召回率|识别率|误报率|漏报率|成功率|转化率|满意度|耗时|检索时间|响应时间|时延|延迟|成本|效率)([^\d。；，]{0,12})(\d+(?:\.\d+)?)\s*(%|％|毫秒|分钟|秒|元|ms\b)/gi
+
+// Match only metrics with an unambiguous value in BOTH decks. Planned targets,
+// unlike units and changes in different directions must not be conflated.
+export function revisionQuestion(before, after, version) {
+  if (!before || !after || before.id === after.id) return null
+  const scan = (doc, number) => {
+    const values = new Map()
+    for (const page of doc.pages) {
+      for (const quote of page.text.split(/[。！？；\n]/)) {
+        if (plans.test(quote)) continue
+        for (const m of quote.matchAll(metricPattern)) {
+          const [, metric, change, value, unit] = m
+          const direction = /增加|提高|提升|上升/.test(change)
+            ? 'up'
+            : /节省|缩短|下降|降低|减少/.test(change)
+              ? 'down'
+              : 'level'
+          const key = [metric, unit.replace('％', '%').toLowerCase(), direction].join('|')
+          if (!values.has(key)) values.set(key, new Map())
+          values.get(key).set(Number(value), {
+            metric,
+            label: value + unit,
+            number,
+            ref: {
+              doc: doc.id,
+              file: `V${number} · ${doc.name}`,
+              loc: page.loc,
+              quote: quote.slice(Math.max(0, m.index - 65), m.index + m[0].length + 65).trim(),
+            },
+          })
+        }
+      }
+    }
+    return values
+  }
+  const old = scan(before, version - 1)
+  for (const [key, rows] of scan(after, version)) {
+    const previous = old.get(key)
+    if (previous?.size !== 1 || rows.size !== 1 || previous.has(rows.keys().next().value)) continue
+    const a = previous.values().next().value,
+      b = rows.values().next().value
+    return {
+      kind: 'revision',
+      tag: '版本口径',
+      ref: b.ref,
+      other: a.ref,
+      q: `V${a.number}（${a.ref.loc}）的${a.metric}为 ${a.label}，V${b.number}（${b.ref.loc}）为 ${b.label}。两次统计的口径有什么区别？`,
+      hint: '核对两个版本的样本、日期和实验条件。数字不同本身不能证明有误。',
+      follow: '本次汇报采用的是哪一次测量的结果？',
+    }
+  }
+  return null
+}
 
 function comparisons(parts) {
   const seen = new Map()
@@ -118,7 +171,7 @@ function comparisons(parts) {
           tag: '口径核对',
           ref: prev.ref,
           other: ref,
-          q: `两处“${name}”的数字不同，分别针对哪批样本、哪个版本？答辩应当引用哪一个？`,
+          q: `${prev.ref.file}${prev.ref.loc}为 ${prev.value}${unit}，${ref.file}${ref.loc}为 ${value}${unit}，这两处${name}的统计口径有什么区别？`,
           follow: '如果采用相同条件重新统计，两个结果能否直接比较？',
           hint: '核对时间、样本范围、计算方式和版本。若条件不同，注明适用范围，避免直接合并。',
         }
@@ -168,7 +221,7 @@ export function makeBank(parts, focus) {
       plans.test(metric.quote) ? '目标验证' : '量化证据',
       metric,
       plans.test(metric.quote)
-        ? `“${number}”这个目标依据什么制定？怎样验证是否达标？`
+        ? `你们会如何验证“${number}”这个目标是否达标？`
         : `请解释“${number}”的统计口径，哪些样本被纳入或排除了？`,
       '如果换一组对象或改变对照条件，结果还成立吗？',
       '准备原始记录、样本选择标准、对照方法和可复算的结果。',
@@ -180,7 +233,7 @@ export function makeBank(parts, focus) {
       'proof',
       '验证方案',
       best(/实验|测试|验证|效果|结果/) || project,
-      '这项主张准备用什么可测量的指标验证？现阶段有哪些证据？',
+      '这项主张准备用什么可测量的指标验证？',
       '什么样的实验结果会让你们放弃当前方案？',
       '标明完成进度，给出对照对象、样本来源、指标和成功标准。',
     )
@@ -252,7 +305,7 @@ const branches = [
     'threshold',
     threshold,
     '阈值依据',
-    '这个阈值是怎么定的？调高和调低时，误拒与漏检各有什么变化？',
+    '这个阈值是怎么定的？',
     '在同一验证集比较多个阈值，列出误拒、漏检和最终取值。',
   ],
   [
@@ -266,21 +319,21 @@ const branches = [
     'sample',
     /样本|学生|用户|受试者|参与者|招募|志愿者/,
     '样本偏差',
-    '这些人是怎样选出来的？如何排除熟悉项目或自愿参与带来的偏差？',
+    '如何排除熟悉项目或自愿参与带来的样本偏差？',
     '补充招募渠道、纳入标准和未覆盖的人群。',
   ],
   [
     'baseline',
     /对照|相比|基线|提升|下降|缩短|减少|提高|降低/,
     '对照公平性',
-    '两组的输入、时间和操作条件如何保持一致？有什么记录能复查？',
+    '哪些记录能验证两组的输入、时间和操作条件一致？',
     '准备同一条件下两组的原始记录，说明其他变量如何控制。',
   ],
   [
     'measurement',
     amounts,
     '数字复核',
-    '这个数字如何从原始记录算出来？可以现场举一条记录复算吗？',
+    '可以现场举一条原始记录复算这个数字吗？',
     '准备一条可脱敏展示的原始记录和计算步骤。',
   ],
   [
@@ -378,7 +431,7 @@ export function nextQuestion(previous, answer, log, judge) {
       ['case', '现场举例', '请用一个具体输入，逐步解释处理过程和最后的输出。'],
       ['limit', '适用边界', '哪个反例可能推翻刚才的结论，遇到时如何调整？'],
       ['verify', '独立复核', '如果另一组同学要复现这项结果，最少需要拿到哪些材料？'],
-      ['next', '取舍判断', '只剩一周时间，你会优先验证什么？为什么？'],
+      ['next', '取舍判断', '只剩一周时间，你会优先验证什么？'],
     ].find(([k, , text]) => !used.has(k) && text !== previous.q)
     ;[key, label, q] = fallback
   }
