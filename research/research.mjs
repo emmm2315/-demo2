@@ -149,7 +149,7 @@ export function researchLab({ scope, material, apply, actionLabel, example, acce
    <div class="lab-route">${['自主搜索', '提取证据', '二次检索', '核对及应用'].map((v, i) => `<span>0${i + 1}　${v}</span>`).join('')}</div>
    <small>启动后向配置的模型提交目标、材料（最多 26000 字）与公开证据，使用公开搜索。请先移除敏感内容。${info.media ? '音频在本地转录，公开视频抽帧交给研究模型分析。' : '当前可读取公开文本、PDF 与字幕。'}研究会消耗模型额度，记录保存在本机。关闭面板后仍运行，通常需要几分钟。</small>
    ${info.available ? '' : '<p>请先登录本机 Codex CLI，或按说明配置研究模型。</p>'}
-   <div class="lab-row lab-end">${btn('close', '返回材料', 'quiet')}<button id="launch" data-lab="run" class="solid" ${value.length < 10 || !info.available ? 'disabled' : ''}>${parent ? '继续研究' : '开始自主研究'}　→</button></div></div>`
+   <div class="lab-row lab-end">${btn('close', '返回材料', 'quiet')}<button id="launch" data-lab="run" class="solid" ${value.length < 10 || !info.available ? 'disabled' : ''}>${parent ? '继续研究' : '开始自主研究'}</button></div></div>`
     $('#research-goal').oninput = (e) => (cachedGoal = e.target.value)
     $('#research-goal').focus({ preventScroll: true })
     $('.lab-body').scrollTop = 0
@@ -301,7 +301,7 @@ export function researchLab({ scope, material, apply, actionLabel, example, acce
     info = await api('list')
     $('.lab-body').innerHTML =
       `<h3>本机研究记录</h3><p>只显示当前工作区最近 30 条，保留来源、项目引文和研究过程。</p>
-   ${info.history.map((row) => `<div class="lab-item"><small>${fmt(row.created)}　·　${states[row.state]}</small><p>${escape(row.goal)}</p>${btn('view', '查看记录 →', 'quiet', row.id)}</div>`).join('') || '<p>暂无历史记录。</p>'}`
+   ${info.history.map((row) => `<div class="lab-item"><small>${fmt(row.created)}　·　${states[row.state]}</small><p>${escape(row.goal)}</p>${btn('view', '查看记录', 'quiet', row.id)}</div>`).join('') || '<p>暂无历史记录。</p>'}`
     $('.lab-body').scrollTop = 0
   }
   async function open() {
