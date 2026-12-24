@@ -71,7 +71,7 @@ export function syncTake(s) {
   if (existing) return existing
   const task = (async () => {
     try {
-      await sendRecording(s)
+      await sendRecording(s, capabilities.profile?.limits?.sync_concurrency || 3)
       s.synced = true
     } catch {
       s.synced = false
@@ -451,6 +451,7 @@ export function preview({
             ${settings.mode !== 'text' ? btn('devices', icon('mic') + '检测设备', 'soft', '', 'id="test-device"') : ''}
           </div>
           <div id="device-pickers" class="device-pickers"></div>
+          ${capabilities.profile ? `<small class="privacy-note" id="device-profile">${esc(`${capabilities.profile.label} · ${capabilities.profile.cpu_cores} 核 / ${capabilities.profile.ram_gb} GB · 预转写并发 ${capabilities.profile.limits?.sync_concurrency || 3}`)}</small>` : ''}
           <div class="mini-deck">
             <div class="mini-thumb">${slide(deck, pg, 'mini')}</div>
             <div class="mini-meta"><b>主讲材料 · ${esc(deck.name)}</b><small>第 ${pg + 1} / ${deck.pages.length} 页 · ${deck.render === 'text' ? '文字版' : '原页预览'}</small></div>
@@ -1191,7 +1192,14 @@ export function preview({
   }
 
   function refreshLiveFlag() {
-    if ($('conn-flag')) $('conn-flag').textContent = navigator.onLine ? '本机保存' : '离线留存'
+    const count =
+      s?.segments?.reduce(
+        (total, part) =>
+          total + (part.asr?.length || part.transcript?.length || part.pieces?.length || (part.text ? 1 : 0)),
+        0,
+      ) || 0
+    if ($('conn-flag'))
+      $('conn-flag').textContent = `${navigator.onLine ? '本机保存' : '离线留存'} · 实时预转写 ${count} 条`
   }
 
   function startCapture(seg) {

@@ -628,6 +628,8 @@ class Handler(BaseHTTPRequestHandler):
                     "build": SERVER_BUILD,
                     "asr": asr_ready(),
                     "vision": booth.has_vision(),
+                    "ocr": booth.has_ocr(),
+                    "profile": booth.device_profile(),
                     "tts": tts_ready(),
                     "tts_provider": tts_provider(),
                     "voices": TTS_VOICES,
@@ -637,6 +639,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(booth.asr_install_status())
         if self.path == "/vision/status":
             return self.reply(booth.vision_install_status())
+        if self.path == "/ocr/status":
+            return self.reply(booth.ocr_install_status())
         if self.path == "/lan-info":
             return self.reply(lan_info(self))
         if self.path not in (
@@ -717,6 +721,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(payload, dict):
                     raise ValueError()
                 return self.reply(booth.start_vision_install())
+            if self.path == "/ocr/install":
+                payload = json.loads(data)
+                if not isinstance(payload, dict):
+                    raise ValueError()
+                return self.reply(booth.start_ocr_install())
             if self.path == "/tts":
                 if size > 65536:
                     return self.reply({"error": "语音参数无效"}, 400)

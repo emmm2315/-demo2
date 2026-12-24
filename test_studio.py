@@ -685,5 +685,111 @@ class StudioCase(unittest.TestCase):
         self.assertTrue(found.get("companion"))
 
 
+    def test_device_profile_tiers_and_limits(self):
+        self.addCleanup(setattr, booth, "_DEVICE_PROFILE", booth._DEVICE_PROFILE)
+        expected = {
+            "high": {
+                "ocr_workers": 4,
+                "ocr_max_pages": 40,
+                "vision_interval_ms": 500,
+                "vision_parallel": True,
+                "sync_concurrency": 4,
+            },
+            "standard": {
+                "ocr_workers": 2,
+                "ocr_max_pages": 24,
+                "vision_interval_ms": 950,
+                "vision_parallel": True,
+                "sync_concurrency": 3,
+            },
+            "eco": {
+                "ocr_workers": 1,
+                "ocr_max_pages": 12,
+                "vision_interval_ms": 1900,
+                "vision_parallel": False,
+                "sync_concurrency": 2,
+            },
+        }
+        cases = [
+            (4, 8, True, "high"),
+            (12, 16, False, "high"),
+            (6, 8, False, "standard"),
+            (12, 8, False, "standard"),
+            (4, 4, False, "eco"),
+        ]
+        for cores, ram, gpu, tier in cases:
+            with self.subTest(cores=cores, ram=ram, gpu=gpu), patch.dict(
+                os.environ, {"DAL_PERF_TIER": ""}
+            ), patch.object(booth.os, "cpu_count", return_value=cores), patch.object(
+                booth, "_ram_gb", return_value=ram
+            ), patch.object(booth, "_gpu_available", return_value=gpu):
+                profile = booth.device_profile(force=True)
+                self.assertEqual(profile["tier"], tier)
+                self.assertEqual(profile["limits"], expected[tier])
+        for tier in ("high", "standard", "eco"):
+            with self.subTest(override=tier), patch.dict(
+                os.environ, {"DAL_PERF_TIER": tier}
+            ), patch.object(booth.os, "cpu_count", return_value=4), patch.object(
+                booth, "_ram_gb", return_value=4
+            ), patch.object(booth, "_gpu_available", return_value=False):
+                self.assertEqual(booth.device_profile(force=True)["tier"], tier)
+
+    def test_slides_ocr_runs_only_on_image_sparse_pages_and_marks_ocr(self):
+        import io
+        import zipfile
+        import slides as slide_module
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            z.writestr("ppt/slides/slide1.xml", "sparse")
+            z.writestr("ppt/slides/slide2.xml", "dense")
+        dense = "正常文字页包含足够内容，不需要进行图片文字识别。" * 2
+
+        def export(data, pages):
+            for page in pages:
+                page["image"] = "data:image/png;base64,AA=="
+            return True
+
+        with patch.object(slide_module, "local_export", side_effect=export), patch.object(
+            slide_module.ocr, "available", return_value=True
+        ), patch.object(
+            slide_module.ocr, "extract_text", return_value="实验结果 42%"
+        ) as extract_text, patch.object(
+            booth, "device_profile", return_value={"limits": {"ocr_workers": 1, "ocr_max_pages": 24}}
+        ):
+            result = slide_module.document(
+                buf.getvalue(),
+                "pptx",
+                None,
+                lambda z: ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml"],
+                lambda raw: ["图"] if raw == b"sparse" else [dense],
+            )
+        self.assertEqual(extract_text.call_count, 1)
+        self.assertIn("实验结果 42%", result["pages"][0]["text"])
+        self.assertTrue(result["pages"][0]["ocr"])
+        self.assertNotIn("ocr", result["pages"][1])
+        self.assertIn("第 1 页含图片文字，已由本机 OCR 提取（建议人工核对关键数字）。", result["warnings"])
+
+    def test_capabilities_includes_ocr_and_profile(self):
+        import json
+        from urllib.request import urlopen
+
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{http.server_port}/capabilities", timeout=5) as response:
+                payload = json.load(response)
+            self.assertIn("ocr", payload)
+            self.assertIn("profile", payload)
+            self.assertEqual(payload["ocr"], booth.has_ocr())
+            self.assertIn(payload["profile"]["tier"], ("high", "standard", "eco"))
+        finally:
+            http.shutdown()
+            http.server_close()
+            thread.join(timeout=5)
+
+
 if __name__ == "__main__":
     unittest.main()

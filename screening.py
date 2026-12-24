@@ -88,7 +88,18 @@ def frame_state(poses, mats):
     return state
 
 
-def run(path):
+def run(path, *, interval_ms=None, parallel=None):
+    if interval_ms is None or parallel is None:
+        try:
+            import booth
+
+            limits = booth.device_profile()["limits"]
+        except Exception:  # noqa: BLE001 - isolated script execution has no project imports
+            limits = {"vision_interval_ms": 950, "vision_parallel": True}
+    step = interval_ms if interval_ms is not None else limits["vision_interval_ms"]
+    use_parallel = parallel if parallel is not None else limits["vision_parallel"]
+    step = max(50, int(step))
+    use_parallel = bool(use_parallel)
     base = Path(__file__).resolve().parent / ".vision"
     sys.path.insert(0, str(base))
     import av
@@ -113,30 +124,41 @@ def run(path):
         mp.tasks.vision.FaceLandmarker.create_from_options(face_cfg) as face_model,
         mp.tasks.vision.PoseLandmarker.create_from_options(pose_cfg) as pose_model,
         av.open(path) as stream,
-        concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool,
     ):
-        if not stream.streams.video:
-            return {"skipped": "此场没有摄像画面。"}
-        for frame in stream.decode(video=0):
-            if frame.time is None or frame.time * 1000 < cursor:
-                continue
-            t = round(frame.time * 1000)
-            cursor = t + 950
-            if len(samples) >= 3600:
-                break
-            picture = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame.to_ndarray(format="rgb24"))
-            face = pool.submit(face_model.detect, picture)
-            pose = pool.submit(pose_model.detect, picture)
-            mats = face.result().facial_transformation_matrixes
-            poses = pose.result().pose_landmarks
-            state = frame_state(poses, mats)
-            samples.append((t, state))
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=2) if use_parallel else None
+        try:
+            if not stream.streams.video:
+                return {"skipped": "此场没有摄像画面。", "interval_ms": step, "parallel": use_parallel}
+            for frame in stream.decode(video=0):
+                if frame.time is None or frame.time * 1000 < cursor:
+                    continue
+                t = round(frame.time * 1000)
+                cursor = t + step
+                if len(samples) >= 3600:
+                    break
+                picture = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame.to_ndarray(format="rgb24"))
+                if pool:
+                    face = pool.submit(face_model.detect, picture)
+                    pose = pool.submit(pose_model.detect, picture)
+                    face_result, pose_result = face.result(), pose.result()
+                else:
+                    face_result = face_model.detect(picture)
+                    pose_result = pose_model.detect(picture)
+                mats = face_result.facial_transformation_matrixes
+                poses = pose_result.pose_landmarks
+                state = frame_state(poses, mats)
+                samples.append((t, state))
+        finally:
+            if pool:
+                pool.shutdown()
     return {
         "samples": len(samples),
         "to": samples[-1][0] if samples else 0,
         "ranges": ranges(samples)[:40],
         "multi": sum(x == "group" for _, x in samples),
         "pose": True,
+        "interval_ms": step,
+        "parallel": use_parallel,
     }
 
 

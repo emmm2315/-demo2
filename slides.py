@@ -1,6 +1,7 @@
 """Extract slide text and make local presentation previews, without cloud conversion."""
 
 import base64
+import concurrent.futures
 import io
 import os
 import re
@@ -13,6 +14,9 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from PIL import Image
+
+import booth
+import ocr
 
 OFFICE = threading.Lock()
 FORMATS = ("pdf", "pptx", "docx", "txt", "md")
@@ -160,6 +164,45 @@ def document(data, ext, extract, slides, paragraphs):
     else:
         for entry in extract(data, ext):
             add(entry["text"], entry["loc"])
+    sparse = [
+        i for i, p in enumerate(pages) if len(re.sub(r"\s+", "", p["text"])) < 20 and p["image"]
+    ]
+    ocr_ready = bool(sparse) and ocr.available()
+    if ocr_ready:
+        try:
+            limits = booth.device_profile()["limits"]
+        except Exception:  # noqa: BLE001 - retain conservative local OCR defaults
+            limits = {"ocr_workers": 2, "ocr_max_pages": 24}
+        workers = max(1, min(4, int(limits.get("ocr_workers", 2))))
+        selected = sparse[: max(0, int(limits.get("ocr_max_pages", 24)))]
+
+        def recognize(index):
+            try:
+                return index, ocr.extract_text(pages[index]["image"])
+            except Exception:  # noqa: BLE001 - one bad image must not reject the document
+                return index, ""
+
+        if workers == 1:
+            results = [recognize(i) for i in selected]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(recognize, selected))
+        recognized = []
+        for i, text in results:
+            if not text.strip():
+                continue
+            page = pages[i]
+            page["text"] = "\n".join(value for value in (page["text"].strip(), text.strip()) if value)
+            page["title"] = title_of(page["text"], page["loc"])
+            page["ocr"] = True
+            recognized.append(str(i + 1))
+        if recognized:
+            warnings.append(
+                "第 " + "、".join(recognized) + " 页含图片文字，已由本机 OCR 提取（建议人工核对关键数字）。"
+            )
+    remaining = [i for i in sparse if len(re.sub(r"\s+", "", pages[i]["text"])) < 20]
+    if remaining and not ocr_ready:
+        warnings.append("仍有纯图页未提取文字，可在材料页一键安装端侧 OCR 后重新导入材料。")
     missing = [str(i + 1) for i, p in enumerate(pages) if not p["text"]]
     if missing:
         warnings.append(

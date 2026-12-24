@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
 import queue
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +25,7 @@ from research.provider import ResearchError, object_schema
 
 ROOT = Path(__file__).resolve().parent
 VISION = ROOT / ".vision"
+OCR = ROOT / ".ocr"
 MAX_BLOCK = 24 * 1024 * 1024
 MAX_WAV = 64 * 1024 * 1024
 PROMPTS = {
@@ -289,6 +292,100 @@ def start_asr_install():
         return asr_install_status()
 
 
+_DEVICE_PROFILE = None
+_DEVICE_PROFILE_LOCK = threading.Lock()
+
+
+def _ram_gb():
+    if os.name != "nt":
+        return 8.0
+    try:
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = MemoryStatus()
+        status.dwLength = ctypes.sizeof(status)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            raise OSError("GlobalMemoryStatusEx failed")
+        return status.ullTotalPhys / (1024**3)
+    except Exception:  # noqa: BLE001 - hardware probing must not block startup
+        return 8.0
+
+
+def _gpu_available():
+    if shutil.which("nvidia-smi"):
+        return True
+    try:
+        import onnxruntime
+
+        providers = onnxruntime.get_available_providers()
+        return any(name in providers for name in ("CUDAExecutionProvider", "DmlExecutionProvider"))
+    except Exception:  # noqa: BLE001 - optional runtime and driver probing
+        return False
+
+
+def device_profile(force=False):
+    global _DEVICE_PROFILE
+    with _DEVICE_PROFILE_LOCK:
+        if _DEVICE_PROFILE is not None and not force:
+            return _DEVICE_PROFILE
+        cpu_cores = os.cpu_count() or 4
+        ram_gb = _ram_gb()
+        gpu = _gpu_available()
+        if gpu or (cpu_cores >= 12 and ram_gb >= 16):
+            tier = "high"
+        elif cpu_cores >= 6 and ram_gb >= 8:
+            tier = "standard"
+        else:
+            tier = "eco"
+        override = os.getenv("DAL_PERF_TIER", "").lower()
+        if override in ("high", "standard", "eco"):
+            tier = override
+        labels = {"high": "高性能档", "standard": "标准档", "eco": "轻载省电档"}
+        limits = {
+            "high": {
+                "ocr_workers": 4,
+                "ocr_max_pages": 40,
+                "vision_interval_ms": 500,
+                "vision_parallel": True,
+                "sync_concurrency": 4,
+            },
+            "standard": {
+                "ocr_workers": 2,
+                "ocr_max_pages": 24,
+                "vision_interval_ms": 950,
+                "vision_parallel": True,
+                "sync_concurrency": 3,
+            },
+            "eco": {
+                "ocr_workers": 1,
+                "ocr_max_pages": 12,
+                "vision_interval_ms": 1900,
+                "vision_parallel": False,
+                "sync_concurrency": 2,
+            },
+        }
+        _DEVICE_PROFILE = {
+            "tier": tier,
+            "label": labels[tier],
+            "cpu_cores": cpu_cores,
+            "ram_gb": round(ram_gb, 1),
+            "gpu": gpu,
+            "limits": limits[tier],
+        }
+        return _DEVICE_PROFILE
+
+
 def has_vision():
     return (
         (VISION / "face_landmarker.task").is_file()
@@ -333,6 +430,47 @@ def start_vision_install():
 
         threading.Thread(target=work, daemon=True).start()
         return vision_install_status()
+
+
+def has_ocr():
+    return (OCR / "rapidocr_onnxruntime").is_dir() or (OCR / "rapidocr").is_dir()
+
+
+OCR_INSTALL = {"installing": False, "stage": "", "error": ""}
+OCR_INSTALL_LOCK = threading.Lock()
+
+
+def ocr_install_status():
+    return {"ready": has_ocr(), **OCR_INSTALL}
+
+
+def start_ocr_install():
+    with OCR_INSTALL_LOCK:
+        if OCR_INSTALL["installing"] or has_ocr():
+            return ocr_install_status()
+        OCR_INSTALL.update(installing=True, stage="正在安装本机图片文字识别组件…", error="")
+
+        def work():
+            try:
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", str(ROOT / "prepare_ocr.py")],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    cwd=str(ROOT),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                code = proc.wait(timeout=1200)
+                if code == 0 and has_ocr():
+                    OCR_INSTALL.update(stage="端侧 OCR 已就绪", error="")
+                else:
+                    OCR_INSTALL.update(stage="", error="安装未完成，请检查网络后重试，或手动运行 python -B prepare_ocr.py。")
+            except Exception:  # noqa: BLE001 - report safe summary
+                OCR_INSTALL.update(stage="", error="安装超时或失败，请检查网络后重试，或手动运行 python -B prepare_ocr.py。")
+            finally:
+                OCR_INSTALL["installing"] = False
+
+        threading.Thread(target=work, daemon=True).start()
+        return ocr_install_status()
 
 
 class Studio:

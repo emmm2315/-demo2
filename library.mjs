@@ -210,7 +210,7 @@ export async function replayBlob(s) {
   const chunks = await run('chunks', 'readonly', (d) => d.getAll(range(s.id)))
   return chunks.length ? new Blob(chunks, { type: s.mime || 'video/webm' }) : null
 }
-export async function sendRecording(s) {
+export async function sendRecording(s, concurrency = 3) {
   const { received } = await studio(s, 'open', { version: s.version })
   const present = new Set(received)
   const holes = []
@@ -225,7 +225,7 @@ export async function sendRecording(s) {
       else holes.push(i)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(3, missing.length || 1) }, worker))
+  await Promise.all(Array.from({ length: Math.min(concurrency, missing.length || 1) }, worker))
   if (!s.confirmed) return { state: 'recording' }
   const receipt = await studio(s, 'finish', {
     expected: s.count,

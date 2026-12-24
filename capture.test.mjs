@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { wavBlob } from './capture.mjs'
+import { createVadState, stepVad, wavBlob } from './capture.mjs'
 import { alignTranscript } from './logic.mjs'
 
 test('wavBlob writes 16 kHz mono 16-bit PCM with linear resampling', () => {
@@ -45,4 +45,47 @@ test('alignTranscript never emits reversed timestamps when a segment end is stal
   )
   assert.equal(rows.length, 1)
   assert.ok(rows[0].to >= rows[0].at)
+})
+
+
+test('adaptive VAD learns high background noise and still emits on sustained silence', () => {
+  const vad = createVadState()
+  let decision
+  for (let i = 0; i < 24; i++) decision = stepVad(vad, 0.015, 100, i * 100)
+  assert.equal(decision.speech, false)
+  assert.ok(decision.thOn > 0.03)
+  assert.ok(vad.noiseFloor > 0.013)
+  decision = stepVad(vad, 0.05, 100, 2500)
+  assert.equal(decision.speech, true)
+  for (let i = 0; i < 6; i++) decision = stepVad(vad, 0.015, 100, 2600 + i * 100)
+  assert.equal(decision.speech, false)
+  assert.equal(decision.emit, true)
+  assert.equal(decision.hardCut, false)
+})
+
+test('adaptive VAD picks up speech above a low noise floor', () => {
+  const vad = createVadState()
+  vad.noiseFloor = 0.004
+  const decision = stepVad(vad, 0.013, 100, 100)
+  assert.equal(decision.speech, true)
+  assert.equal(decision.emit, false)
+  assert.ok(decision.thOn < 0.013)
+})
+
+test('adaptive VAD emits a soft overlapping cut after 9 seconds and 220ms silence', () => {
+  const vad = createVadState()
+  vad.speech = true
+  stepVad(vad, 0.03, 100, 8800)
+  const decision = stepVad(vad, 0.001, 220, 9000)
+  assert.equal(decision.emit, true)
+  assert.equal(decision.hardCut, false)
+})
+
+test('adaptive VAD marks the 14 second fallback as a hard cut', () => {
+  const vad = createVadState()
+  vad.speech = true
+  const decision = stepVad(vad, 0.03, 100, 14000)
+  assert.equal(decision.speech, true)
+  assert.equal(decision.emit, true)
+  assert.equal(decision.hardCut, true)
 })

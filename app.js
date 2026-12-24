@@ -709,6 +709,7 @@ function files() {
  <p>同名文件更新后保留旧版。录制期间补充的内容从下一场开始生效。</p></div>
  <div class="line">${btn('append-text', '补充文字', 'soft')}${btn('more-files', icon('upload') + '添加文件', 'primary')}</div></div>
  <div id="import-status" role="status"></div>${materialNotes()}
+ ${!capabilities.ocr ? `<div class="asr-install-box"><p>纯图 PPT 和实验截图可由本机 OCR 补充文字，无需上传图片。</p>${btn('install-ocr', '安装端侧 OCR', 'soft', '', 'id="install-ocr-btn"')}<small id="ocr-install-state" role="status">安装后重新导入材料即可提取图片文字。</small></div>` : ''}
  <div class="overview">
    <article><div class="line between"><h2>当前材料　${tag('V' + v.number)}</h2>${btn('pick-deck', '切换主讲材料', 'link')}</div>
    ${docs
@@ -733,12 +734,54 @@ function files() {
    </article>
  </div>
  <div class="line between bottom-row"><small>源文件不会上传到外部存储服务。预览和原文保存在当前浏览器。</small>${btn('delete-project', '删除此项目', 'link red')}</div>`
+  actions['install-ocr'] = async () => {
+    const button = $('install-ocr-btn')
+    const note = $('ocr-install-state')
+    if (!button || !note) return
+    button.disabled = true
+    button.textContent = '正在安装…'
+    const poll = async () => {
+      try {
+        const res = await fetch('/ocr/status', { cache: 'no-store' })
+        const state = await res.json()
+        if (state.ready) {
+          capabilities.ocr = true
+          button.hidden = true
+          note.textContent = '端侧 OCR 已就绪，重新导入材料即可提取图片文字。'
+          return
+        }
+        note.textContent = state.error || state.stage || '正在准备本机图片文字识别组件…'
+        if (state.installing) setTimeout(poll, 1200)
+        else {
+          button.disabled = false
+          button.textContent = '重试安装端侧 OCR'
+        }
+      } catch {
+        button.disabled = false
+        button.textContent = '重试安装端侧 OCR'
+        note.textContent = '暂时无法连接本机服务，请稍后重试。'
+      }
+    }
+    try {
+      const res = await fetch('/ocr/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      if (!res.ok) throw Error('install failed')
+      await poll()
+    } catch {
+      button.disabled = false
+      button.textContent = '重试安装端侧 OCR'
+      note.textContent = '安装未能启动，请检查本机服务后重试。'
+    }
+  }
 }
 function previewDoc(doc, index = 0, back = null) {
   let n = Math.min(doc.pages.length - 1, Math.max(0, index))
   function draw() {
     $('panel-view').innerHTML = `${slide(doc, n)}
-    <div class="line between row-gap">${btn('doc-prev', icon('left') + '上一页', 'soft', '', n === 0 ? 'disabled' : '')}<span>${esc(doc.pages[n].loc)} / ${doc.pages.length}</span>
+    <div class="line between row-gap">${btn('doc-prev', icon('left') + '上一页', 'soft', '', n === 0 ? 'disabled' : '')}<span>${esc(doc.pages[n].loc)} / ${doc.pages.length} ${doc.pages[n].ocr ? tag('OCR 提取') : ''}</span>
       ${btn('doc-next', '下一页' + icon('right'), 'soft', '', n === doc.pages.length - 1 ? 'disabled' : '')}</div>
     <details><summary>查看提取文字</summary><p>${esc(doc.pages[n].text) || '此页未提取到文字'}</p></details>`
   }

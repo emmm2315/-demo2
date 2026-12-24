@@ -263,6 +263,9 @@ export class Recorder {
   }
 
   _resetUtterance() {
+    const noiseFloor = this.vad?.noiseFloor
+    this.vad = createVadState()
+    if (noiseFloor !== undefined) this.vad.noiseFloor = noiseFloor
     this.items = []
     this.preroll = []
     this.segFrom = 0
@@ -296,12 +299,15 @@ export class Recorder {
 
   _segmentBatch(rms, batch, from, to) {
     const dur = to - from
-    const speech = rms >= 0.011
+    const span = to - (this.items[0]?.from ?? to)
+    const vad = this.vad || (this.vad = createVadState())
+    const { speech, emit, hardCut } = stepVad(vad, rms, dur, span)
     if (speech) {
       this.lastVoiceEnd = to
       if (!this.heardSpeech) {
         const lead = this.preroll.filter((x) => x.from >= from - 360).slice(-4)
         this._resetUtterance()
+        this.vad = vad
         this.items = lead
         this.segFrom = lead[0]?.from ?? from
         this.heardSpeech = true
@@ -318,12 +324,13 @@ export class Recorder {
         this.preroll.shift()
     }
 
-    const span = to - (this.items[0]?.from ?? to)
-    if (this.heardSpeech && (this.silenceMs >= 650 || span >= 15000)) {
+    if (this.heardSpeech && emit) {
+      const overlap = hardCut
+        ? this.items.filter((x) => x.to >= to - 240).slice(-4)
+        : this.items.filter((x) => x.from >= (this.lastVoiceEnd ?? 0))
       this._emitUtterance()
-      const silenceAfterVoice = this.items.filter((x) => x.from >= (this.lastVoiceEnd ?? 0))
       this._resetUtterance()
-      this.preroll = silenceAfterVoice.filter((x) => x.to >= to - 320).slice(-4)
+      this.preroll = hardCut ? overlap : overlap.filter((x) => x.to >= to - 320).slice(-4)
     }
   }
 
@@ -505,4 +512,26 @@ export class Recorder {
     })()
     return this.closing
   }
+}
+
+export function createVadState() {
+  return { noiseFloor: 0.005, speech: false, silenceMs: 0 }
+}
+
+export function stepVad(vad, rms, durMs, spanMs) {
+  if (!vad.speech) vad.noiseFloor = Math.min(0.03, Math.max(0.004, vad.noiseFloor + (rms - vad.noiseFloor) * 0.08))
+  const thOn = Math.max(0.01, vad.noiseFloor * 2.6)
+  const thOff = Math.max(0.007, vad.noiseFloor * 1.7)
+  const speech = vad.speech ? rms >= thOff : rms >= thOn
+  vad.speech = speech
+  vad.silenceMs = speech ? 0 : vad.silenceMs + durMs
+  let emit = false
+  let hardCut = false
+  if (vad.silenceMs >= 550) emit = true
+  else if (spanMs >= 9000 && vad.silenceMs >= 220) emit = true
+  else if (spanMs >= 14000) {
+    emit = true
+    hardCut = true
+  }
+  return { speech, emit, hardCut, thOn, thOff }
 }
