@@ -481,12 +481,16 @@ export function pageAt(s, ms) {
 export function speakerAt(s, ms) {
   return s.speakers.filter((x) => x.at <= ms).at(-1)?.who || '成员未确认'
 }
+const validConfidence = (value) => Number.isFinite(value) && value >= 0 && value <= 1
 export function alignTranscript(s, parts, lines, from) {
   if (!parts.length) return []
   const end = Math.max(...parts.map((x) => x.to ?? x.from))
   const out = []
   for (const line of lines || []) {
     let last = null
+    let confidenceTotal = 0
+    let confidenceWeight = 0
+    const lineConfidence = validConfidence(line.conf) ? line.conf : null
     const pieces = line.pieces?.length ? line.pieces : [line]
     for (const piece of pieces) {
       const rawAt = Math.round(piece.at * 1000 + from)
@@ -499,11 +503,20 @@ export function alignTranscript(s, parts, lines, from) {
       const stopAt = Math.max(startAt, Math.min(c.to, to))
       if (!last || last.segment !== c.id || last.who !== who) {
         last = { segment: c.id, who, at: startAt, to: stopAt, source: 'asr', text: '', raw: '' }
+        confidenceTotal = 0
+        confidenceWeight = 0
         out.push(last)
       }
       last.text += piece.text
       last.raw += piece.raw ?? piece.text
       last.to = Math.max(last.to, stopAt)
+      const confidence = validConfidence(piece.conf) ? piece.conf : lineConfidence
+      const weight = (piece.text || '').replace(/\s/g, '').length
+      if (confidence != null && weight) {
+        confidenceTotal += confidence * weight
+        confidenceWeight += weight
+        last.conf = Math.round((confidenceTotal / confidenceWeight) * 1000) / 1000
+      }
     }
   }
   return out.filter((c) => c.text.trim()).map((c) => ({ ...c, text: c.text.trim(), raw: c.raw.trim() }))
@@ -553,6 +566,36 @@ export function stats(s) {
     !s.partial &&
     !s.asrIncomplete &&
     s.cues.some((c) => c.source === 'asr' || c.raw)
+  let clarityTotal = 0
+  let clarityWeight = 0
+  for (const c of s.cues) {
+    const chars = (c.text || '').replace(/\s/g, '').length
+    if (validConfidence(c.conf) && chars) {
+      clarityTotal += c.conf * chars
+      clarityWeight += chars
+    }
+  }
+  const clarity = clarityWeight ? Math.round((clarityTotal / clarityWeight) * 100) : null
+  const unclearCues = s.cues
+    .filter((c) => typeof c.conf === 'number' && c.conf < 0.65 && (c.text || '').replace(/\s/g, '').length >= 3)
+    .sort((a, b) => a.conf - b.conf)
+    .slice(0, 10)
+    .map((c) => ({ at: c.at, id: c.segment, conf: Math.round(c.conf * 100), quote: c.text.slice(0, 120) }))
+  const segmentSpeeds = []
+  for (const c of chunks) {
+    const chars = (c.text || '').replace(/\s/g, '').length
+    const duration = c.to - c.from
+    if (!chars || duration < 3000 || chars < 6) continue
+    const sampledMs = s.voice.reduce((ms, v) => {
+      if (!Number.isFinite(v.from) || !Number.isFinite(v.to)) return ms
+      return ms + Math.max(0, Math.min(c.to, v.to) - Math.max(c.from, v.from))
+    }, 0)
+    const activeMs = sampledMs || duration
+    const speed = Math.round((chars * 60000) / activeMs)
+    const pace = speed > 240 ? 'fast' : speed < 110 ? 'slow' : 'steady'
+    segmentSpeeds.push({ id: c.id, at: c.from, title: c.title, speed, pace })
+  }
+  const paceAlerts = segmentSpeeds.filter((c) => c.pace !== 'steady')
   const pageTime = talk.map((c) => ({
     id: c.id,
     title: c.title,
@@ -592,6 +635,10 @@ export function stats(s) {
     words,
     repeats,
     speed: hasVoice ? Math.round((words * 60000) / voice) : null,
+    clarity,
+    unclearCues,
+    segmentSpeeds,
+    paceAlerts,
     fillerRate: hasVoice ? ((fillers.length * 60000) / voice).toFixed(1) : null,
     fillers,
     pauses,

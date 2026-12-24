@@ -323,6 +323,7 @@ export async function report({
       <div><small>问答 / 预算</small><b>${clock(qDuration)} / ${clock(s.settings.ask * 60000)}</b></div>
       <div><small>${mode === 'text' ? '发言语速（需语音）' : '有效发言语速'}</small><b>${mode === 'text' ? '未采集语音' : m.speed ? m.speed + ' 字/分钟' : '样本不足'}</b></div>
       <div><small>${mode === 'text' ? '口头语（需语音）' : '疑似口头语'}</small><b>${mode === 'text' ? '未采集语音' : m.fillers.length + ' 次' + (m.fillerRate ? ' · ' + m.fillerRate + ' 次/分' : '')}</b></div>
+      <div><small>声学清晰度</small><b>${mode === 'text' ? '未采集语音' : m.clarity != null ? m.clarity + '%' + (m.unclearCues.length ? ' · ' + m.unclearCues.length + ' 处待回听' : ' · 吐字与收音清晰') : '暂无声学样本'}</b></div>
       </div>
       <div class="pair details-pair"><div><h3>章节用时</h3>${m.pageTime.map((r) => `<div class="times-row"><span>${esc(r.title)}</span><b>${clock(r.seconds * 1000)} · ${r.pct}%</b><i style="width:${r.pct}%"></i></div>`).join('') || '<p>本次只练问答。</p>'}</div>
       ${
@@ -344,6 +345,8 @@ export async function report({
         .slice(0, 10)
         .map((f) => btn('seek', clock(f.at) + '　' + esc(f.quote), 'cue', f.at))
         .join('')}
+      ${m.paceAlerts.length ? `<h3>语速节奏波动</h3>${m.paceAlerts.map((p) => btn('seek', clock(p.at) + '　' + esc(p.title) + ' · ' + (p.pace === 'fast' ? '偏快（>240 字/分）' : '偏慢（<110 字/分）') + ' · 实测 ' + p.speed + ' 字/分', 'cue', p.at)).join('')}` : ''}
+      ${m.unclearCues.length ? `<h3>疑似含糊片段</h3>${m.unclearCues.map((c) => btn('seek', clock(c.at) + '　识别置信度 ' + c.conf + '%　' + esc(c.quote), 'cue', c.at)).join('')}` : ''}
       ${m.handoffs.map((h) => btn('seek', clock(h.at) + ' 交接到 ' + esc(h.who) + (h.ms != null ? ' · 间隔约 ' + (h.ms / 1000).toFixed(1) + ' 秒' : ''), 'cue', h.at)).join('')}</div>`
       }</div>
       ${
@@ -360,7 +363,7 @@ export async function report({
       <h3>画面与覆盖范围</h3><p>${esc(visual)}</p>
       ${(screen?.ranges || []).map((x) => btn('seek', clock(x.from) + '–' + clock(x.to) + '　' + (visualLabels[x.kind] || '画面需要人工回看'), 'cue', x.from)).join('')}
       ${screen?.pose && screen.ranges?.length === 0 ? '<p class="vision-clear">未发现持续五秒以上的目标姿态片段。这不等于表现评价，短暂动作仍需结合完整录像判断。</p>' : ''}
-      <details><summary>统计口径与限制</summary><p>${mode === 'text' ? '文字模式只统计实际用时、翻页、成员交接与手动输入。由于未采集语音，不计算发言语速、口头语或静音区间；内容重合度仅供回查，仍需结合原文判断。' : '按本机音量采样估计发言区间，排除评委播报。转写字数除以有效发言分钟数，包含手动校对。翻页、交接、标记演示和较长静音分别呈现。语音录制缺失时不估算语速。画面以约一秒一次取样，人脸与人体姿态均在本机处理，连续五秒以上才列为待核对。二维关键点会受遮挡、机位和演示动作影响，不推断心理状态，不用于评分。'}</p></details>
+      <details><summary>统计口径与限制</summary><p>${mode === 'text' ? '文字模式只统计实际用时、翻页、成员交接与手动输入。由于未采集语音，不计算发言语速、口头语或静音区间；内容重合度仅供回查，仍需结合原文判断。' : '按本机音量采样估计发言区间，排除评委播报。转写字数除以有效发言分钟数，包含手动校对。翻页、交接、标记演示和较长静音分别呈现。语音录制缺失时不估算语速。画面以约一秒一次取样，人脸与人体姿态均在本机处理，连续五秒以上才列为待核对。二维关键点会受遮挡、机位和演示动作影响，不推断心理状态，不用于评分。声学清晰度由本机 Whisper 词级识别置信度按字数加权计算，受吐字清晰度与麦克风收音环境共同影响，仅用于定位疑似含糊片段回听，不作为主观评分。'}</p></details>
       <details><summary>完整问答与原始记录</summary>${s.segments.map((c) => `<div class="log-row"><b>${clock(c.from)} · ${esc(c.title)}</b><p>${esc(c.text || (mode === 'text' ? '暂无文字记录' : '暂无转写'))}</p>${c.before ? `<small>校对前　${esc(c.before)}</small>` : ''}</div>`).join('')}</details>
     </article>`
   }
@@ -581,6 +584,8 @@ export async function report({
           metrics: {
             talk: m.total,
             voice: m.voice,
+            clarity: m.clarity,
+            paceAlerts: m.paceAlerts.length,
             fillers: m.fillers.length,
             limits: [s.settings.talk, s.settings.ask],
             partial: s.partial,

@@ -17,19 +17,43 @@ HALLUCINATION_ONLY = re.compile(
 
 def utterances(segments):
     """Break long Whisper segments on actual gaps and sentence boundaries, retaining milliseconds."""
+    import math
+
+    def word_confidence(word):
+        probability = getattr(word, "probability", None)
+        try:
+            probability = float(probability)
+        except (TypeError, ValueError):
+            return None
+        return probability if math.isfinite(probability) and 0 <= probability <= 1 else None
+
     for segment in segments:
+        def segment_confidence():
+            avg_logprob = getattr(segment, "avg_logprob", None)
+            try:
+                avg_logprob = float(avg_logprob)
+                if not math.isfinite(avg_logprob):
+                    return None
+                return round(min(1.0, max(0.0, math.exp(avg_logprob))), 3)
+            except (TypeError, ValueError, OverflowError):
+                return None
+
         words = list(segment.words or [])
         if not words or "".join(w.word for w in words).strip() != segment.text.strip():
             if segment.text.strip():
-                yield {
+                row = {
                     "at": round(float(segment.start), 3),
                     "end": round(float(segment.end), 3),
                     "text": segment.text.strip(),
                 }
+                conf = segment_confidence()
+                if conf is not None:
+                    row["conf"] = conf
+                yield row
             continue
 
         def pack(section):
-            return {
+            row = {
                 "at": round(float(section[0].start), 3),
                 "end": round(float(section[-1].end), 3),
                 "text": "".join(w.word for w in section).strip(),
@@ -38,6 +62,15 @@ def utterances(segments):
                     for w in section
                 ],
             }
+            probabilities = [word_confidence(w) for w in section]
+            valid = [p for p in probabilities if p is not None]
+            conf = round(sum(valid) / len(valid), 3) if valid else segment_confidence()
+            if conf is not None:
+                row["conf"] = conf
+            for piece, probability in zip(row["pieces"], probabilities):
+                if probability is not None:
+                    piece["conf"] = round(float(probability), 3)
+            return row
 
         chunk = []
         start = words[0].start

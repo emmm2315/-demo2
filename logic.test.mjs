@@ -224,3 +224,64 @@ test('repeated page visits, handoff and presentation silences stay distinct', ()
   assert.equal(pageAt(s, 4600), 0)
   assert.equal(stats(s).pauses[0].label, '成员交接')
 })
+
+const acousticState = (segments, cues, voice = []) => ({
+  segments,
+  cues,
+  voice,
+  speakers: [],
+  pages: [],
+  settings: { people: 1 },
+})
+
+test('stats weights acoustic clarity by visible character count', () => {
+  const m = stats(
+    acousticState([], [
+      { at: 0, segment: 'a', conf: 0.8, text: '甲乙丙丁' },
+      { at: 1000, segment: 'a', conf: 0.5, text: '戊己' },
+      { at: 2000, segment: 'a', conf: 0.1, text: '   ' },
+      { at: 3000, segment: 'a', conf: 1.5, text: '无效置信度' },
+      { at: 4000, segment: 'a', text: '没有置信度' },
+    ]),
+  )
+  assert.equal(m.clarity, 70)
+  assert.equal(stats(acousticState([], [{ at: 0, segment: 'a', text: '无样本' }])).clarity, null)
+})
+
+test('stats selects low-confidence cues for audible review', () => {
+  const m = stats(
+    acousticState([], [
+      { at: 1000, segment: 'a', conf: 0.4, text: '低置信片段' },
+      { at: 2000, segment: 'b', conf: 0.2, text: '另一个含糊片段' },
+      { at: 3000, segment: 'c', conf: 0.3, text: '短句' },
+      { at: 4000, segment: 'd', conf: 0.7, text: '清晰度达到阈值' },
+      { at: 5000, segment: 'e', text: '没有置信度' },
+    ]),
+  )
+  assert.deepEqual(m.unclearCues, [
+    { at: 2000, id: 'b', conf: 20, quote: '另一个含糊片段' },
+    { at: 1000, id: 'a', conf: 40, quote: '低置信片段' },
+  ])
+})
+
+test('stats reports fast, steady and slow segment pace from voice samples', () => {
+  const segments = [
+    { id: 'fast', kind: 'talk', title: '开场', text: '快'.repeat(60), from: 0, to: 20000 },
+    { id: 'steady', kind: 'talk', title: '讲解', text: '稳'.repeat(30), from: 20000, to: 40000 },
+    { id: 'slow', kind: 'talk', title: '总结', text: '慢'.repeat(15), from: 40000, to: 60000 },
+  ]
+  const voice = [
+    { from: 0, to: 10000 },
+    { from: 20000, to: 30000 },
+    { from: 40000, to: 50000 },
+  ]
+  const m = stats(acousticState(segments, [], voice))
+  assert.deepEqual(m.segmentSpeeds, [
+    { id: 'fast', at: 0, title: '开场', speed: 360, pace: 'fast' },
+    { id: 'steady', at: 20000, title: '讲解', speed: 180, pace: 'steady' },
+    { id: 'slow', at: 40000, title: '总结', speed: 90, pace: 'slow' },
+  ])
+  assert.deepEqual(m.paceAlerts, [m.segmentSpeeds[0], m.segmentSpeeds[2]])
+  const fallback = stats(acousticState([segments[1]], [], []))
+  assert.equal(fallback.segmentSpeeds[0].speed, 90)
+})

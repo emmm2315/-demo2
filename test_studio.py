@@ -836,5 +836,49 @@ class StudioCase(unittest.TestCase):
                     thread.join(timeout=5)
 
 
+    def test_utterances_preserves_word_and_segment_confidence(self):
+        import math
+        from types import SimpleNamespace
+
+        from speech import utterances
+
+        segments = [
+            SimpleNamespace(
+                text="清晰",
+                start=0.0,
+                end=1.0,
+                avg_logprob=math.log(0.2),
+                words=[
+                    SimpleNamespace(word="清", start=0.0, end=0.5, probability=0.8),
+                    SimpleNamespace(word="晰", start=0.5, end=1.0, probability=0.9),
+                ],
+            ),
+            SimpleNamespace(
+                text="回落",
+                start=1.0,
+                end=2.0,
+                avg_logprob=math.log(0.6),
+                words=[SimpleNamespace(word="回落", start=1.0, end=2.0)],
+            ),
+            SimpleNamespace(text="整句", start=2.0, end=3.0, avg_logprob=math.log(0.7), words=[]),
+            SimpleNamespace(text="旧格式", start=3.0, end=4.0, words=[]),
+            SimpleNamespace(
+                text="兼容",
+                start=4.0,
+                end=5.0,
+                words=[SimpleNamespace(word="兼容", start=4.0, end=5.0)],
+            ),
+        ]
+        rows = list(utterances(segments))
+        self.assertEqual(rows[0]["conf"], 0.85)
+        self.assertEqual([piece["conf"] for piece in rows[0]["pieces"]], [0.8, 0.9])
+        self.assertEqual(rows[1]["conf"], 0.6)
+        self.assertNotIn("conf", rows[1]["pieces"][0])
+        self.assertEqual(rows[2]["conf"], 0.7)
+        self.assertEqual(rows[3], {"at": 3.0, "end": 4.0, "text": "旧格式"})
+        self.assertNotIn("conf", rows[4])
+        self.assertNotIn("conf", rows[4]["pieces"][0])
+
+
 if __name__ == "__main__":
     unittest.main()
