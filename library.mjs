@@ -160,6 +160,18 @@ function secret() {
   }
   return k
 }
+export function timeoutSignal(ms, parent = null) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new DOMException('请求超时', 'TimeoutError')), ms)
+  const abort = () => controller.abort(parent?.reason)
+  if (parent) {
+    if (parent.aborted) abort()
+    else parent.addEventListener('abort', abort, { once: true })
+  }
+  controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+  return controller.signal
+}
+
 export async function studio(s, route, data, seq = null, signal) {
   const headers = { 'X-Session': s.id, 'X-Studio': secret() }
   const binary = data instanceof Blob
@@ -169,10 +181,11 @@ export async function studio(s, route, data, seq = null, signal) {
     method: 'POST',
     headers,
     body: binary ? data : JSON.stringify(data),
-    signal: signal || AbortSignal.timeout(binary ? 250000 : 255000),
+    signal: signal || timeoutSignal(binary ? 120000 : 255000),
   })
-  const value = await res.json()
-  if (!res.ok || !value) throw Error(value?.error || '本机服务没有响应，请重试。')
+  const value = await res.json().catch(() => null)
+  if (!res.ok || !value)
+    throw Error(value?.error || `本机服务返回异常（${res.status}），请重试。`)
   return value
 }
 const range = (id) => IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])

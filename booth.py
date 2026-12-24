@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import hashlib
 import json
 import os
+import queue
 import re
 import sqlite3
 import subprocess
@@ -13,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from research.media import HOME, model_path, ready
@@ -60,44 +63,230 @@ class StateError(Exception):
     pass
 
 
-def transcribe(data):
-    if not ready():
-        raise StateError("本机未安装语音模型，可补录文字或运行 prepare_media.py。")
-    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-        raise StateError("音频格式无效。")
-    with tempfile.TemporaryDirectory(prefix="dal-voice-") as tmp:
-        path = Path(tmp) / "part.wav"
-        path.write_bytes(data)
-        target = path.with_suffix(".json")
-        subprocess.run(
+class _ReplyError(Exception):
+    pass
+
+
+class LocalTranscriber:
+    """Owns one warm Whisper worker so consecutive answers do not reload the model."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.proc = None
+        self.messages = queue.Queue()
+        self.generation = 0
+        self.seq = 0
+        self.model_dir = None
+        self.stderr_tail = deque(maxlen=12)
+
+    def _stop_locked(self):
+        proc = self.proc
+        self.proc = None
+        self.model_dir = None
+        if proc:
+            try:
+                proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    def close(self):
+        with self.lock:
+            self._stop_locked()
+
+    def _start_locked(self, target):
+        self._stop_locked()
+        self.generation += 1
+        gen = self.generation
+        self.stderr_tail.clear()
+        proc = subprocess.Popen(
             [
                 sys.executable,
                 "-I",
                 str(ROOT / "speech.py"),
+                "--worker",
                 str(HOME),
-                str(model_path().resolve()),
-                str(path),
                 str(target),
             ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            cwd=tmp,
-            timeout=240,
-            check=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            cwd=tempfile.gettempdir(),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        result = json.loads(target.read_text(encoding="utf8"))
-        from opencc import OpenCC
+        self.proc = proc
+        self.model_dir = target
 
-        converter = OpenCC("t2s")
-        for row in result:
-            row["raw"] = row["text"]
+        def read_stdout():
+            try:
+                for line in proc.stdout:
+                    try:
+                        msg = json.loads(line)
+                    except ValueError:
+                        continue
+                    self.messages.put((gen, msg))
+            except (OSError, ValueError):
+                pass
+            self.messages.put((gen, {"eof": True}))
+
+        def read_stderr():
+            for line in proc.stderr:
+                text = line.strip()
+                if text:
+                    self.stderr_tail.append(text[:180])
+
+        threading.Thread(target=read_stdout, daemon=True).start()
+        threading.Thread(target=read_stderr, daemon=True).start()
+
+    def transcribe_file(self, audio_path, timeout=150):
+        with self.lock:
+            last = None
+            for _ in range(2):
+                try:
+                    target = str(model_path().resolve())
+                    if (
+                        self.proc is None
+                        or self.proc.poll() is not None
+                        or self.model_dir != target
+                    ):
+                        self._start_locked(target)
+                    proc = self.proc
+                    gen = self.generation
+                    self.seq += 1
+                    rid = self.seq
+                    proc.stdin.write(json.dumps({"id": rid, "path": str(audio_path)}) + "\n")
+                    proc.stdin.flush()
+                    deadline = time.monotonic() + timeout
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise queue.Empty()
+                        msg_gen, msg = self.messages.get(timeout=remaining)
+                        if msg_gen != gen:
+                            continue
+                        if msg.get("eof"):
+                            raise BrokenPipeError("worker exited")
+                        if msg.get("id") != rid:
+                            continue
+                        if not msg.get("ok"):
+                            raise _ReplyError(str(msg.get("error") or "TranscribeError"))
+                        return msg.get("segments") or []
+                except _ReplyError as exc:
+                    raise StateError(f"语音识别未能处理这段音频（{exc}），请重试或靠近麦克风再说一次。") from exc
+                except (OSError, ValueError, queue.Empty, BrokenPipeError) as exc:
+                    last = exc
+                    self._stop_locked()
+            detail = next(
+                (x for x in reversed(self.stderr_tail) if "Error" in x or "error" in x.lower()),
+                "",
+            )
+            suffix = f"（{detail[:120]}）" if detail else ""
+            raise StateError(f"本机语音识别暂时没有响应，识别引擎已重启{suffix}。请重试这段回答。") from last
+
+
+ASR_WORKER = LocalTranscriber()
+atexit.register(ASR_WORKER.close)
+_OPENCC = None
+
+
+def _converter():
+    global _OPENCC
+    if _OPENCC is None:
+        try:
+            from opencc import OpenCC
+
+            _OPENCC = OpenCC("t2s")
+        except Exception:  # noqa: BLE001 - conversion is optional polish
+            _OPENCC = False
+    return _OPENCC or None
+
+
+def transcribe(data):
+    if not ready():
+        raise StateError("本机语音模型尚未安装。请在设备检查页点击“安装本机语音识别”，或运行 python prepare_media.py。")
+    if len(data) < 45 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise StateError("音频格式无效，请重新录一次回答。")
+    with tempfile.TemporaryDirectory(prefix="dal-voice-") as tmp:
+        path = Path(tmp) / "part.wav"
+        path.write_bytes(data)
+        result = ASR_WORKER.transcribe_file(path)
+    converter = _converter()
+    for row in result:
+        row["raw"] = row["text"]
+        if converter:
             row["text"] = converter.convert(row["text"])
-            for word in row.get("pieces", []):
-                word["raw"] = word["text"]
+        for word in row.get("pieces", []):
+            word["raw"] = word["text"]
+            if converter:
                 word["text"] = converter.convert(word["text"])
-        return result
+    return result
+
+
+ASR_INSTALL = {"installing": False, "stage": "", "error": ""}
+ASR_INSTALL_LOCK = threading.Lock()
+
+
+def asr_install_status():
+    return {
+        "ready": ready(),
+        "installing": ASR_INSTALL["installing"],
+        "stage": ASR_INSTALL["stage"],
+        "error": ASR_INSTALL["error"],
+    }
+
+
+def start_asr_install():
+    with ASR_INSTALL_LOCK:
+        if ASR_INSTALL["installing"] or ready():
+            return asr_install_status()
+        ASR_INSTALL.update(installing=True, stage="正在下载并安装语音组件（约 200 MB）…", error="")
+
+        def work():
+            try:
+                env = {
+                    **os.environ,
+                    "PYTHONIOENCODING": "utf-8",
+                    "HF_HUB_DISABLE_XET": "1",
+                    "HF_HUB_DISABLE_SYMLINKS_WARNING": "1",
+                }
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", str(ROOT / "prepare_media.py")],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=str(ROOT),
+                    env=env,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                for line in proc.stdout:
+                    line = line.strip()
+                    if "Downloading" in line:
+                        ASR_INSTALL["stage"] = "正在下载依赖与 Whisper 模型…"
+                    elif "本地语音模型加载成功" in line:
+                        ASR_INSTALL["stage"] = "正在完成配置…"
+                code = proc.wait(timeout=1200)
+                if code == 0 and ready():
+                    ASR_INSTALL.update(stage="本机语音识别已就绪", error="")
+                else:
+                    ASR_INSTALL.update(stage="", error="安装未完成，请检查网络后重试，或手动运行 python prepare_media.py。")
+            except Exception:  # noqa: BLE001 - report safe summary
+                ASR_INSTALL.update(stage="", error="安装超时或失败，请检查网络后重试，或手动运行 python prepare_media.py。")
+            finally:
+                ASR_INSTALL["installing"] = False
+
+        threading.Thread(target=work, daemon=True).start()
+        return asr_install_status()
 
 
 def has_vision():

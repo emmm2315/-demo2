@@ -483,24 +483,27 @@ export function speakerAt(s, ms) {
 }
 export function alignTranscript(s, parts, lines, from) {
   if (!parts.length) return []
-  const end = parts.at(-1).to
+  const end = Math.max(...parts.map((x) => x.to ?? x.from))
   const out = []
-  for (const line of lines) {
+  for (const line of lines || []) {
     let last = null
     const pieces = line.pieces?.length ? line.pieces : [line]
     for (const piece of pieces) {
-      const at = Math.min(end, Math.round(piece.at * 1000 + from))
+      const rawAt = Math.round(piece.at * 1000 + from)
+      const at = Math.min(end, Math.max(0, rawAt))
       const to = Math.min(end, Math.max(at, Math.round((piece.end ?? piece.at) * 1000 + from)))
       const mid = (at + to) / 2
       const c = parts.findLast((x) => x.from <= mid) || parts[0]
       const who = speakerAt(s, mid)
+      const startAt = Math.min(end, Math.max(at, c.from))
+      const stopAt = Math.max(startAt, Math.min(c.to, to))
       if (!last || last.segment !== c.id || last.who !== who) {
-        last = { segment: c.id, who, at: Math.max(at, c.from), to, source: 'asr', text: '', raw: '' }
+        last = { segment: c.id, who, at: startAt, to: stopAt, source: 'asr', text: '', raw: '' }
         out.push(last)
       }
       last.text += piece.text
       last.raw += piece.raw ?? piece.text
-      last.to = Math.min(c.to, to)
+      last.to = Math.max(last.to, stopAt)
     }
   }
   return out.filter((c) => c.text.trim()).map((c) => ({ ...c, text: c.text.trim(), raw: c.raw.trim() }))

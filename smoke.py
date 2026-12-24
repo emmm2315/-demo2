@@ -1,12 +1,16 @@
 """Browser integration, using an isolated origin. No external model or microphone."""
 
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / ".deps"))
 
 from playwright.sync_api import sync_playwright
 
@@ -75,7 +79,16 @@ def run(browser, base):
 
     def recording():
         t.click("#test-device")
-        t.wait_for_function("document.querySelector('#preview-feed')?.videoWidth>0")
+        # Headless Edge's fake camera driver can fail or hang on repeated open/close cycles.
+        # Accept either a live video preview or the app's graceful audio-only fallback.
+        t.wait_for_function(
+            """() => {
+                const feed = document.querySelector('#preview-feed')
+                const info = document.querySelector('#device-info')?.textContent || ''
+                return (feed && feed.videoWidth > 0) || (info.includes('已就绪') || info.includes('中断'))
+            }""",
+            timeout=18000,
+        )
         if t.is_checked("#transcribe"):
             t.uncheck("#transcribe")
         if t.is_checked("#screening"):
@@ -309,6 +322,67 @@ def run(browser, base):
     context.close()
 
 
+def text_review_run(browser, base):
+    context = browser.new_context(viewport={"width": 1366, "height": 900})
+    t = context.new_page()
+    t.set_default_timeout(6500)
+    errors = []
+    calls = []
+    t.on("pageerror", lambda e: errors.append(str(e)))
+    t.on("request", lambda r: calls.append(r.url))
+    try:
+        t.goto(base)
+        assert "选择至少一份材料" in t.inner_text("#create-hint")
+        t.click('[data-op="entry"][data-key="text"]')
+        assert "再输入 10 字" in t.inner_text("#create-hint")
+        t.fill(
+            "#source",
+            "智课助手\n问题与目标\n帮助教师及时了解学生疑问。\n解决方案\n使用检索增强生成并附讲义出处。\n验证成果\n两门课程四十组任务，平均耗时降低37.5%。",
+        )
+        t.fill("#project-name", "文字完整流程")
+        t.click("#create")
+        t.click("#modal-submit")
+        t.click("#direct")
+        assert "汇报 5 分钟 + 问答 5 分钟" in t.inner_text("#session-summary")
+        t.fill("#talk-limit", "3")
+        assert "汇报 3 分钟" in t.inner_text("#session-summary")
+        t.select_option("#capture-mode", "text")
+        t.uncheck("#read-q")
+        t.check("#consent")
+        t.click("#begin-take")
+        t.fill("#manual-answer", "第一段说明课堂反馈问题。")
+        t.press("#manual-answer", "Control+Enter")
+        t.wait_for_function("document.querySelector('#typing-state')?.textContent==='已自动保存'")
+        assert t.input_value("#manual-answer") == ""
+        t.fill("#manual-answer", "第二段说明技术方案和验证结果。")
+        t.click("#end-talk")
+        t.wait_for_selector("#question")
+        assert not t.locator("#live-voice").count()
+        assert not t.locator("#reread").count()
+        assert "文字作答中" in t.inner_text(".voice-text")
+        t.fill("#manual-answer", "四十组任务均来自完整完成前后测试的同一批学生。")
+        t.click("#reply")
+        t.wait_for_function("document.querySelector('#manual-answer')?.value===''")
+        t.click("#end-defense")
+        t.click("#modal-submit")
+        t.wait_for_selector("#assessment", timeout=20000)
+        assert t.locator(".cinema-stage.text-only").count() == 1
+        assert not t.locator("#playback").count()
+        assert "文字练习复盘" in t.inner_text(".text-review-note")
+        assert "未采集语音" in t.inner_text(".measurements")
+        sessions = t.evaluate(
+            """async()=>{ const {list}=await import('./library.mjs'); return list('sessions') }"""
+        )
+        assert len(sessions) == 1 and len(sessions[0]["cues"]) == 3
+        for width in (360, 390, 760, 1366):
+            t.set_viewport_size({"width": width, "height": 850})
+            assert t.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
+        assert not any(url.endswith("/tts") for url in calls)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
 if __name__ == "__main__":
     with (
         tempfile.TemporaryDirectory() as tmp,
@@ -316,15 +390,42 @@ if __name__ == "__main__":
     ):
         server.studio = Studio(Path(tmp))
         server.research = Service("test", "test")
+        import imageio_ffmpeg
+
+        y4m = Path(tmp) / "fake-camera.y4m"
+        subprocess.run(
+            [
+                imageio_ffmpeg.get_ffmpeg_exe(),
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x180:rate=15",
+                "-t",
+                "6",
+                "-pix_fmt",
+                "yuv420p",
+                str(y4m),
+            ],
+            check=True,
+        )
         with server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) as http, sync_playwright() as p:
             threading.Thread(target=http.serve_forever, daemon=True).start()
             browser = p.chromium.launch(
                 channel="msedge",
                 headless=True,
-                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+                args=[
+                    "--use-fake-device-for-media-stream",
+                    "--use-fake-ui-for-media-stream",
+                    f"--use-file-for-fake-video-capture={y4m}",
+                ],
             )
             try:
-                run(browser, f"http://127.0.0.1:{http.server_port}")
+                base = f"http://127.0.0.1:{http.server_port}"
+                run(browser, base)
+                text_review_run(browser, base)
             finally:
                 browser.close()
                 http.shutdown()

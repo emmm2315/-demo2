@@ -1,5 +1,6 @@
 """Protocol, isolation and consent tests. All storage uses temporary directories."""
 
+import http.client
 import io
 import json
 import os
@@ -13,6 +14,8 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / ".deps"))
 
 import booth
 import server
@@ -324,6 +327,115 @@ class StudioCase(unittest.TestCase):
         )
         self.assertTrue(system_prompt.endswith(expected_suffix))
         self.assertIn('"findings"', system_prompt)
+
+
+    def test_lan_and_https_same_origin_rules(self):
+        base = self._start_http()
+        port = int(base.rsplit(":", 1)[1])
+        with patch.object(server, "synthesize_tts", return_value=b"ID3-LAN"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            body = json.dumps({"text": "局域网手机提问"}).encode()
+            conn.putrequest("POST", "/tts", skip_host=True)
+            conn.putheader("Host", f"192.168.1.23:{port}")
+            conn.putheader("Origin", f"http://192.168.1.23:{port}")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders()
+            conn.send(body)
+            res = conn.getresponse()
+            self.assertEqual(res.status, 200)
+            self.assertEqual(res.read(), b"ID3-LAN")
+            conn.close()
+
+            bad = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            bad.putrequest("POST", "/tts", skip_host=True)
+            bad.putheader("Host", f"192.168.1.23:{port}")
+            bad.putheader("Origin", "http://evil.example")
+            bad.putheader("Content-Length", str(len(body)))
+            bad.endheaders()
+            bad.send(body)
+            self.assertEqual(bad.getresponse().status, 403)
+            bad.close()
+
+        fake_handler = SimpleNamespace(
+            server=SimpleNamespace(secure=True, server_port=18765),
+            headers={"Host": "192.168.1.50:18765", "Origin": "https://192.168.1.50:18765"},
+        )
+        self.assertTrue(server.same_origin(fake_handler))
+        fake_handler.headers["Origin"] = "http://192.168.1.50:18765"
+        self.assertFalse(server.same_origin(fake_handler))
+        fake_handler.headers["Origin"] = "https://evil.example"
+        self.assertFalse(server.same_origin(fake_handler))
+
+        with urllib.request.urlopen(base + "/capabilities", timeout=5) as res:
+            caps = json.load(res)
+        self.assertEqual(caps["build"], server.SERVER_BUILD)
+        self.assertTrue(server.same_studio(base + "/"))
+        self.assertFalse(server.same_studio(base + "/", expected_build="0" * 16))
+
+    def test_warm_worker_transcribe_and_opencc_cache(self):
+        import wave
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x01\x00" * 3200)
+        fake_rows = [
+            {
+                "at": 0.0,
+                "end": 1.0,
+                "text": "檢索增強",
+                "pieces": [{"at": 0.0, "end": 1.0, "text": "檢索"}],
+            }
+        ]
+        with patch.object(booth, "ready", return_value=True), patch.object(
+            booth.ASR_WORKER, "transcribe_file", return_value=fake_rows
+        ) as worker:
+            rows = booth.transcribe(buf.getvalue())
+            worker.assert_called_once()
+        self.assertEqual(rows[0]["text"], "检索增强")
+        self.assertEqual(rows[0]["raw"], "檢索增強")
+        self.assertEqual(rows[0]["pieces"][0]["text"], "检索")
+        self.assertIs(booth._converter(), booth._converter())
+        with self.assertRaises(StateError):
+            booth.transcribe(b"not-wave")
+
+    def test_tls_certificate_and_qr_info(self):
+        with patch.object(server, "studio", self.db):
+            ctx1 = server.ensure_tls_certificate()
+            self.assertIsInstance(ctx1, server.ssl.SSLContext)
+            cert_file = server.Path(self.db.home) / "tls" / "cert.pem"
+            before = cert_file.stat().st_mtime_ns
+            ctx2 = server.ensure_tls_certificate()
+            self.assertIsInstance(ctx2, server.ssl.SSLContext)
+            self.assertEqual(cert_file.stat().st_mtime_ns, before)
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(http.server_close)
+        with patch.dict(os.environ, {"DAL_MOBILE_PORT": "1"}):
+            info = server.lan_info(http)
+        self.assertIn("<svg", info["qr"])
+        self.assertTrue(info["local_url"].startswith("http://127.0.0.1:"))
+        self.assertFalse(info["lan"])
+
+        # A running LAN HTTPS companion on DAL_MOBILE_PORT is surfaced with its HTTPS QR.
+        tls_http = server.ThreadingHTTPServer(("0.0.0.0", 0), server.Handler)
+        self.addCleanup(tls_http.server_close)
+        tls_http.secure = True
+        with patch.object(server, "studio", self.db):
+            tls_http.socket = server.ensure_tls_certificate().wrap_socket(
+                tls_http.socket, server_side=True
+            )
+        thread = threading.Thread(target=tls_http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(tls_http.shutdown)
+        with patch.dict(os.environ, {"DAL_MOBILE_PORT": str(tls_http.server_port)}):
+            found = server.lan_info(http)
+        self.assertTrue(found["lan"])
+        self.assertEqual(found["scheme"], "https")
+        self.assertTrue(all(u.startswith("https://") for u in found["urls"]))
+        self.assertTrue(found.get("companion"))
 
 
 if __name__ == "__main__":

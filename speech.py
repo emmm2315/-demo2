@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import re
 import sys
 import wave
 from pathlib import Path
+
+HALLUCINATION_ONLY = re.compile(
+    r"^(谢谢|感谢)?(大家)?(的)?(观看|收看|收听|聆听)[!！。.,，\s]*$|^字幕(由|君|组|制)|^请不吝点赞"
+)
 
 
 def utterances(segments):
@@ -49,24 +56,148 @@ def utterances(segments):
             yield pack(chunk)
 
 
-def run(folder, model_dir, audio, output):
-    sys.path.insert(0, folder)
+def read_pcm(path):
     import numpy as np
-    from faster_whisper import WhisperModel
 
-    with wave.open(audio, "rb") as wav:
+    with wave.open(str(path), "rb") as wav:
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 16000):
             raise ValueError("unsupported audio")
         samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float32) / 32768
-    model = WhisperModel(
-        model_dir, device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True
-    )
-    # No sample script or project text in the prompt. Do not infer speech from a slide.
+    return samples
+
+
+def condition_audio(samples):
+    """Skip digital silence and lift quiet microphone speech without clipping."""
+    import numpy as np
+
+    if not len(samples) or len(samples) < 1600:
+        return samples, 0.0
+    peak = float(np.max(np.abs(samples)))
+    rms = float(np.sqrt(np.mean(samples * samples)))
+    if peak < 0.005 or rms < 0.0008:
+        return samples, rms
+    gain = min(6.0, 0.075 / max(rms, 1e-5), 0.85 / max(peak, 1e-5))
+    if gain > 1.0:
+        samples = samples * gain
+    return samples, rms
+
+
+def trim_to_voice(samples):
+    """Cut long leading/trailing non-speech regions before Whisper; return slice and offset in seconds."""
+    import numpy as np
+
+    if len(samples) < 640:
+        return samples, 0.0
+    frame = 320
+    count = len(samples) // frame
+    if count < 3:
+        return samples, 0.0
+    windows = samples[: count * frame].reshape(count, frame)
+    levels = np.sqrt(np.mean(windows * windows, axis=1))
+    floor = float(np.percentile(levels, 20))
+    threshold = max(0.0035, floor * 3.5)
+    active = np.flatnonzero(levels >= threshold)
+    if not len(active):
+        return samples[:0], 0.0
+    first = max(0, int(active[0]) - 6)
+    last = min(count, int(active[-1]) + 8)
+    start_sample = first * frame
+    end_sample = min(len(samples), last * frame)
+    return samples[start_sample:end_sample], start_sample / 16000
+
+
+def decode_options(language="zh"):
+    lang = (language or "zh").strip().lower()
+    opts = {
+        "beam_size": 5,
+        "task": "transcribe",
+        "word_timestamps": True,
+        "condition_on_previous_text": False,
+        "log_prob_threshold": -1.0,
+        "no_speech_threshold": 0.6,
+        "compression_ratio_threshold": 2.4,
+        "temperature": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+    }
+    if lang and lang != "auto":
+        opts["language"] = lang
+    return opts
+
+
+def _collect(model, samples, opts, vad=False):
     segments, _ = model.transcribe(
-        samples, beam_size=3, vad_filter=True, word_timestamps=True, condition_on_previous_text=False
+        samples,
+        **opts,
+        vad_filter=vad,
     )
-    Path(output).write_text(json.dumps(list(utterances(segments)), ensure_ascii=False), encoding="utf-8")
+    rows = list(utterances(segments))
+    return [r for r in rows if r["text"] and not HALLUCINATION_ONLY.match(r["text"].strip())]
+
+
+def shift_rows(rows, offset):
+    if not offset:
+        return rows
+    for row in rows:
+        row["at"] = round(row["at"] + offset, 3)
+        row["end"] = round(row.get("end", row["at"]) + offset, 3)
+        for piece in row.get("pieces", []):
+            piece["at"] = round(piece["at"] + offset, 3)
+            piece["end"] = round(piece["end"] + offset, 3)
+    return rows
+
+
+def transcribe_samples(model, samples, language="zh"):
+    samples, offset = trim_to_voice(samples)
+    samples, rms = condition_audio(samples)
+    duration = len(samples) / 16000
+    if not duration or (rms and rms < 0.0008):
+        return []
+    rows = _collect(model, samples, decode_options(language), False)
+    return shift_rows(rows, offset)
+
+
+def load_model(folder, model_dir):
+    sys.path.insert(0, folder)
+    from faster_whisper import WhisperModel
+
+    threads = max(2, min(4, os.cpu_count() or 4))
+    return WhisperModel(
+        model_dir, device="cpu", compute_type="int8", cpu_threads=threads, local_files_only=True
+    )
+
+
+def run(folder, model_dir, audio, output):
+    model = load_model(folder, model_dir)
+    rows = transcribe_samples(model, read_pcm(audio), os.getenv("DAL_ASR_LANGUAGE", "zh"))
+    Path(output).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+
+
+def serve(folder, model_dir):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    model = load_model(folder, model_dir)
+    protocol_out = sys.stdout
+    language = os.getenv("DAL_ASR_LANGUAGE", "zh")
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        request = None
+        try:
+            request = json.loads(line)
+            with contextlib.redirect_stdout(sys.stderr):
+                rows = transcribe_samples(
+                    model, read_pcm(request["path"]), request.get("language") or language
+                )
+            reply = {"id": request.get("id"), "ok": True, "segments": rows}
+        except Exception as exc:  # noqa: BLE001 - return error category without speech content
+            reply = {"id": (request or {}).get("id"), "ok": False, "error": type(exc).__name__}
+        protocol_out.write(json.dumps(reply) + "\n")
+        protocol_out.flush()
 
 
 if __name__ == "__main__":
-    run(*sys.argv[1:])
+    if sys.argv[1] == "--worker":
+        serve(sys.argv[2], sys.argv[3])
+    else:
+        run(*sys.argv[1:])

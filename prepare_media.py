@@ -29,6 +29,7 @@ if __name__ == "__main__":
         )
     sys.path.insert(0, str(folder))
     os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     from faster_whisper import WhisperModel
 
     WhisperModel("base", device="cpu", compute_type="int8", download_root=str(folder / "models"))
