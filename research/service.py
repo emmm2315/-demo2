@@ -22,6 +22,9 @@ from .provider import Model, ResearchError, Stopped, settings
 from .sources import fingerprint
 
 ROOT = Path(__file__).resolve().parent
+import paths
+
+
 ASSETS = {"research.mjs": "text/javascript; charset=utf-8", "research.css": "text/css; charset=utf-8"}
 LIVE = {"running", "checking", "stopping"}
 
@@ -30,10 +33,7 @@ class Service:
     def __init__(self, app, task, database=None, start_scheduler=None):
         self.app = app
         self.task = task
-        home = Path(
-            os.getenv("RESEARCH_HOME") or Path(os.getenv("LOCALAPPDATA") or Path.home()) / "LocalResearch"
-        )
-        self.database = Path(database) if database else home / f"{app}.sqlite3"
+        self.database = Path(database) if database else paths.research_home(app) / f"{app}.sqlite3"
         self.research_workers = {}
         self.watch_workers = {}
         self.lock = threading.RLock()

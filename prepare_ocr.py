@@ -3,10 +3,11 @@
 import os
 import subprocess
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-OCR = ROOT / ".ocr"
+import paths
+
+ROOT = paths.APP_ROOT
+OCR = paths.engine_install_dir("ocr")
 
 
 def install(package, module):

@@ -4,9 +4,10 @@ import hashlib
 import subprocess
 import sys
 import urllib.request
-from pathlib import Path
 
-folder = Path(__file__).resolve().parent / ".vision"
+import paths
+
+folder = paths.engine_install_dir("vision")
 models = {
     "face_landmarker.task": {
         "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
@@ -35,7 +36,7 @@ if __name__ == "__main__":
             ],
             check=True,
         )
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     for name, meta in models.items():
         target = folder / name
         if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == meta["sha256"]:

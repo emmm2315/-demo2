@@ -4,16 +4,15 @@ import base64
 import io
 import sys
 import threading
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-OCR = ROOT / ".ocr"
+import paths
+
 _ENGINE = None
 _LOCK = threading.Lock()
 
 
 def available():
-    return (OCR / "rapidocr_onnxruntime").is_dir() or (OCR / "rapidocr").is_dir()
+    return paths.ocr_ready_at(paths.ocr_dir())
 
 
 def _engine():
@@ -22,8 +21,9 @@ def _engine():
         return _ENGINE
     with _LOCK:
         if _ENGINE is None:
-            if str(OCR) not in sys.path:
-                sys.path.insert(0, str(OCR))
+            engine_dir = paths.ocr_dir()
+            if str(engine_dir) not in sys.path:
+                sys.path.insert(0, str(engine_dir))
             try:
                 from rapidocr_onnxruntime import RapidOCR
             except ImportError:

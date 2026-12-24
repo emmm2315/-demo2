@@ -197,6 +197,9 @@ def chat_completion(connection, messages, *, json_mode=False, timeout=60):
         raise ProviderError("模型连接失败，请检查网络、接口地址和响应格式。") from None
 
 
+import paths
+
+
 class ProviderStore:
     def __init__(self, path=None):
         self.fixed_path = Path(path) if path else None
@@ -206,8 +209,7 @@ class ProviderStore:
     def path(self):
         if self.fixed_path:
             return self.fixed_path
-        home = Path(os.getenv("DAL_HOME") or Path(os.getenv("LOCALAPPDATA") or Path.home()) / "DalStudio")
-        return home / "model-providers.json"
+        return paths.providers_file()
 
     def read(self):
         try:

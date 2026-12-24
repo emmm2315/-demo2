@@ -249,14 +249,19 @@ function newProject() {
  ${project ? btn('nav', icon('back') + '返回项目', 'link', 'home') : '<span class="step-badge">本地优先 · 语音陪练工作台</span>'}
  <h1>${project ? '新建答辩项目' : '把项目材料，变成一场真实演练'}</h1>
  <p>上传 PPT 或项目文档。答练会保留原文依据，串起限时汇报、评委追问与逐句复盘。</p></div>
- <div class="switch" role="tablist" aria-label="材料输入方式">${btn('entry', icon('upload') + '上传文件', entryMode === 'file' ? 'selected' : '', 'file')}${btn('entry', icon('edit') + '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text')}</div>
+ <div class="switch" role="tablist" aria-label="材料输入方式">${btn('entry', icon('upload') + '上传文件', entryMode === 'file' ? 'selected' : '', 'file')}${btn('entry', icon('edit') + '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text')}${btn('entry', '快速演练（课堂 / 轻试玩）', entryMode === 'quick' ? 'selected' : '', 'quick')}</div>
  ${
    entryMode === 'file'
      ? `<button class="drop ${pendingFiles.length ? 'has-files' : ''}" id="drop" data-op="new-file">
   <span class="upload-icon">${icon(pendingFiles.length ? 'file' : 'upload')}</span>
   <b>${pendingFiles.length ? esc(initialLabel()) : '拖入文件到这里，或点击选择'}</b>
-  <small>${pendingFiles.length ? '已选 ' + pendingFiles.length + ' 份 · 点击可重新选择' : '支持 PPTX / PDF / DOCX / TXT / MD · 单份不超过 15 MB'}</small></button>`
-     : `<textarea id="source" rows="6" maxlength="500000" aria-label="项目材料" placeholder="简要介绍项目目标、技术方案、核心数据与验证结果（至少 10 个字）。">${esc(draft)}</textarea>`
+  <small>${pendingFiles.length ? '已选 ' + pendingFiles.length + ' 份 · 点击可重新选择' : '支持 PPTX / PDF / DOCX / TXT / MD · 单份不超过 50 MB'}</small></button>`
+     : entryMode === 'quick'
+       ? `<textarea id="source" rows="6" maxlength="500000" aria-label="轻演练主题或汇报要点" placeholder="填写一个简短主题或 2–3 句汇报要点（至少 15 个字）。">${esc(draft)}</textarea>
+  <div class="pair"><label>汇报时长<select id="quick-talk">${[1, 2, 3, 5].map((x) => `<option value="${x}" ${x === 2 ? 'selected' : ''}>${x} 分钟</option>`).join('')}</select></label>
+  <label>问答时长<select id="quick-ask">${[1, 2, 3, 5].map((x) => `<option value="${x}" ${x === 2 ? 'selected' : ''}>${x} 分钟</option>`).join('')}</select></label></div>
+  <button type="button" class="link" data-op="quick-sample">用示例快速体验</button>`
+       : `<textarea id="source" rows="6" maxlength="500000" aria-label="项目材料" placeholder="简要介绍项目目标、技术方案、核心数据与验证结果（至少 10 个字）。">${esc(draft)}</textarea>`
  }
  <div class="pair">
  <label>项目名称<input id="project-name" maxlength="60" placeholder="默认沿用文件名"></label>
@@ -264,7 +269,7 @@ function newProject() {
    .map((x) => opt(x, x))
    .join('')}</select></label></div>
  <div role="status" id="import-status" aria-live="polite"></div>
- <div class="create-row"><small class="under" id="create-hint"></small><button class="primary wide" data-op="create" id="create">创建并进入工作台</button></div></div>
+ <div class="create-row"><small class="under" id="create-hint"></small><button class="primary wide" data-op="create" id="create">${entryMode === 'quick' ? '立即开始轻演练' : '创建并进入工作台'}</button></div></div>
  <aside class="studio-brief"><div>
   <h2>四步完成一次高质量演练</h2>
   <ol class="spec-list">${[
@@ -279,15 +284,20 @@ function newProject() {
  </div>`
   function state() {
     const size = materialSize(draft)
-    $('create').disabled = entryMode === 'file' ? !pendingFiles.length : size < 10
+    const minimum = entryMode === 'quick' ? 15 : 10
+    $('create').disabled = entryMode === 'file' ? !pendingFiles.length : size < minimum
     $('create-hint').textContent =
       entryMode === 'file'
         ? pendingFiles.length
           ? `已选择 ${pendingFiles.length} 份材料，将在本机解析；创建后再选择是否接入模型。`
           : '选择至少一份材料后即可创建。文件先在本机解析。'
-        : size < 10
-          ? `再输入 ${10 - size} 字即可创建。建议包含项目目标、方案和验证结果。`
-          : `已输入 ${size} 字，将在本机解析；创建后再选择是否接入模型。`
+        : entryMode === 'quick'
+          ? size < minimum
+            ? `再输入 ${minimum - size} 字即可开始轻演练，也可直接使用示例。`
+            : `已输入 ${size} 字，开始后将直接进入演练设备检查。`
+          : size < minimum
+            ? `再输入 ${minimum - size} 字即可创建。建议包含项目目标、方案和验证结果。`
+            : `已输入 ${size} 字，将在本机解析；创建后再选择是否接入模型。`
   }
   state()
   if ($('source'))
@@ -327,8 +337,8 @@ $('file').onchange = async (e) => {
 }
 function selectFiles(files) {
   if (updating) return toast('正在解析上一批材料，请稍后再选择文件。')
-  if (files.length > 8 || files.some((f) => f.size > 15000000))
-    return toast('一次最多 8 份，单份不能超过 15 MB。')
+  if (files.length > 8 || files.some((f) => f.size > 52428800))
+    return toast('一次最多 8 份，单份不能超过 50 MB。')
   const name = $('project-name').value,
     contest = $('contest').value
   pendingFiles = files
@@ -336,7 +346,7 @@ function selectFiles(files) {
   $('project-name').value = name
   $('contest').value = contest
 }
-async function importFiles(files, create = null) {
+async function importFiles(files, create = null, quick = false) {
   if (!files.length) return
   if (updating) return toast('正在解析上一批材料，请稍后再选择文件。')
   if (files.length > 8) throw Error('请分批补充材料，每次最多 8 份。')
@@ -383,6 +393,7 @@ async function importFiles(files, create = null) {
     draft = ''
     go('home')
     if (failed.length) brokenPrompt(!!create)
+    else if (create && quick) await toBooth()
     else if (create) modelModal()
     else toast(`当前版本 V${current().number}。旧版记录仍可回看。`)
   } finally {
@@ -1294,24 +1305,34 @@ Object.assign(actions, {
     }
   },
   'new-file': () => pick(selectFiles),
+  'quick-sample': () => {
+    draft =
+      '我们的项目面向课堂展示，目标是用简洁直观的方式呈现核心方案。\n目前已完成主要功能，并通过真实使用场景验证了效果。\n接下来将结合用户反馈，持续优化体验与稳定性。'
+    $('source').value = draft
+    $('source').dispatchEvent(new Event('input'))
+    $('source').focus()
+  },
   create: async () => {
     const title =
       $('project-name').value.trim() ||
-      (entryMode === 'text'
-        ? draft.trim().split('\n')[0].slice(0, 30)
-        : pendingFiles[0].name.replace(/\.[^.]+$/, ''))
+      (entryMode === 'file'
+        ? pendingFiles[0].name.replace(/\.[^.]+$/, '')
+        : draft.trim().split('\n')[0].slice(0, 30))
     const files =
-      entryMode === 'text' ? [new File([draft], title + '.txt', { type: 'text/plain' })] : pendingFiles
+      entryMode === 'file' ? pendingFiles : [new File([draft], title + '.txt', { type: 'text/plain' })]
     const p = {
       id: uid(),
       title,
       contest: $('contest').value,
       updated: Date.now(),
       versions: [],
-      preferences: {},
+      preferences:
+        entryMode === 'quick'
+          ? { talk: Number($('quick-talk').value), ask: Number($('quick-ask').value) }
+          : {},
       bank: [],
     }
-    await importFiles(files, p)
+    await importFiles(files, p, entryMode === 'quick')
   },
   rename: () =>
     modal(

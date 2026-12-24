@@ -4,10 +4,11 @@ import os
 import subprocess
 import sys
 import urllib.request
-from pathlib import Path
 
-root = Path(__file__).resolve().parent
-folder = root / ".media"
+import paths
+
+root = paths.APP_ROOT
+folder = paths.engine_install_dir("media")
 if __name__ == "__main__":
     for k, v in urllib.request.getproxies().items():
         if k in ("http", "https"):

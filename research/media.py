@@ -11,27 +11,34 @@ import sys
 import tempfile
 from pathlib import Path
 
+import paths
+
 from .provider import ResearchError, Stopped, object_schema
 from .sources import compact, decode, get
 
-HOME = Path(__file__).resolve().parents[1] / ".media"
+HOME = paths.media_dir()
 MODEL_DIR = HOME / "models"
+
+
+def media_home():
+    return paths.media_dir()
 
 
 def model_path():
     configured = os.environ.get("RESEARCH_ASR_MODEL")
     if configured:
         return Path(configured)
-    choices = sorted(MODEL_DIR.glob("models--*/snapshots/*/model.bin"))
+    choices = sorted((media_home() / "models").glob("models--*/snapshots/*/model.bin"))
     return choices[0].parent if choices else None
 
 
 def ready():
     path = model_path()
+    home = media_home()
     return bool(
         path
         and path.is_dir()
-        and ((HOME / "faster_whisper").is_dir() or importlib.util.find_spec("faster_whisper"))
+        and ((home / "faster_whisper").is_dir() or importlib.util.find_spec("faster_whisper"))
     )
 
 

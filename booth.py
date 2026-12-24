@@ -20,6 +20,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+import paths
 from research.media import HOME, model_path, ready
 from research.provider import ResearchError, object_schema
 
@@ -113,7 +114,7 @@ class LocalTranscriber:
                 "-I",
                 str(ROOT / "speech.py"),
                 "--worker",
-                str(HOME),
+                str(paths.media_dir()),
                 str(target),
             ],
             stdin=subprocess.PIPE,
@@ -387,12 +388,7 @@ def device_profile(force=False):
 
 
 def has_vision():
-    return (
-        (VISION / "face_landmarker.task").is_file()
-        and (VISION / "pose_landmarker_lite.task").is_file()
-        and (VISION / "mediapipe").is_dir()
-        and (VISION / "av").is_dir()
-    )
+    return paths.vision_ready_at(paths.vision_dir())
 
 
 VISION_INSTALL = {"installing": False, "stage": "", "error": ""}
@@ -433,7 +429,7 @@ def start_vision_install():
 
 
 def has_ocr():
-    return (OCR / "rapidocr_onnxruntime").is_dir() or (OCR / "rapidocr").is_dir()
+    return paths.ocr_ready_at(paths.ocr_dir())
 
 
 OCR_INSTALL = {"installing": False, "stage": "", "error": ""}
@@ -475,9 +471,7 @@ def start_ocr_install():
 
 class Studio:
     def __init__(self, home=None):
-        self.home = Path(
-            home or os.getenv("DAL_HOME") or Path(os.getenv("LOCALAPPDATA") or Path.home()) / "DalStudio"
-        )
+        self.home = Path(home) if home else paths.data_home()
         self.lock = threading.RLock()
         self.initialized = False
 
@@ -624,7 +618,14 @@ class Studio:
                         out.write(part)
             datafile = Path(tmp) / "findings.json"
             subprocess.run(
-                [sys.executable, "-I", str(ROOT / "screening.py"), str(file), str(datafile)],
+                [
+                    sys.executable,
+                    "-I",
+                    str(ROOT / "screening.py"),
+                    str(file),
+                    str(datafile),
+                    str(paths.vision_dir()),
+                ],
                 cwd=tmp,
                 timeout=240,
                 stdin=subprocess.DEVNULL,

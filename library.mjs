@@ -57,7 +57,7 @@ export async function hashBytes(buf) {
   return Array.from(new Uint8Array(hash), (x) => x.toString(16).padStart(2, '0')).join('')
 }
 export async function parseFile(file, prior = []) {
-  if (!file.size || file.size > 15000000) throw Error('文件为空或超过 15 MB。')
+  if (!file.size || file.size > 52428800) throw Error('文件为空或超过 50 MB。')
   const ext = file.name.split('.').at(-1).toLowerCase()
   if (!['pptx', 'pdf', 'docx', 'txt', 'md'].includes(ext)) throw Error('支持 PPTX、PDF、DOCX、TXT、MD。')
   const hash = await hashBytes(await file.arrayBuffer())

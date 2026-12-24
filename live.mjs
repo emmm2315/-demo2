@@ -998,12 +998,20 @@ export function preview({
       label.textContent = '音频引擎已暂停 · 点此恢复'
       return
     }
+    label.classList.remove('mic-warn')
+    label.style.color = ''
     if (phase !== 'talk' && phase !== 'answer') return
     const quietMs = stamp() - lastVoiceAt
-    if (quietMs < 700) label.textContent = '正在接收你的声音…'
+    const isWarn =
+      settings.mode !== 'text' &&
+      quietMs >= 3500 &&
+      (current?.to - current?.from || 0) >= 3500
+    label.classList.toggle('mic-warn', isWarn)
+    label.style.color = isWarn ? '#b42318' : ''
+    if (isWarn)
+      label.textContent = '3 秒未收到麦克风声音，请靠近麦克风、检查系统输入设备，或点下方直接输入文字。'
+    else if (quietMs < 700) label.textContent = '正在接收你的声音…'
     else if (!settings.asr) label.textContent = '麦克风输入中（语音转写已关闭）'
-    else if (quietMs > 10000 && (current?.to - current?.from || 0) > 10000)
-      label.textContent = '还没听到人声，请靠近麦克风说话'
     else label.textContent = phase === 'answer' ? '正在聆听你的回答' : '正在聆听汇报内容'
   }
 
@@ -1222,7 +1230,8 @@ export function preview({
   }
 
   function onMicLevel(rms) {
-    if (rms >= 0.011) lastVoiceAt = stamp()
+    const threshold = Math.max(0.008, (recorder?.vad?.noiseFloor || 0.005) * 2.0)
+    if (rms >= threshold) lastVoiceAt = stamp()
     const bar = $('live-level')
     if (bar) bar.style.width = Math.min(100, Math.round(rms * 650)) + '%'
   }

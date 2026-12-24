@@ -33,6 +33,7 @@ from pypdf import PdfReader
 
 from providers import PRESETS, ProviderError, ProviderStore, chat_completion, validate_url
 import booth
+import paths
 import slides
 from research.media import ready as asr_ready
 from research.provider import Model, ResearchError, object_schema, parse_model
@@ -633,6 +634,7 @@ class Handler(BaseHTTPRequestHandler):
                     "tts": tts_ready(),
                     "tts_provider": tts_provider(),
                     "voices": TTS_VOICES,
+                    "storage": paths.storage_summary(),
                 }
             )
         if self.path == "/asr/status":
@@ -683,7 +685,7 @@ class Handler(BaseHTTPRequestHandler):
         if not same_origin(self):
             try:
                 unread = int(self.headers.get("Content-Length", "0"))
-                if 0 < unread <= 15000000:
+                if 0 < unread <= 52428800:
                     self.rfile.read(unread)
             except ValueError:
                 pass
@@ -693,7 +695,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers["Content-Length"])
-            if not 0 < size <= 15000000:
+            if not 0 < size <= 52428800:
                 raise ValueError()
             data = self.rfile.read(size)
             if self.path == "/providers":

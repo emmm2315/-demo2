@@ -88,7 +88,7 @@ def frame_state(poses, mats):
     return state
 
 
-def run(path, *, interval_ms=None, parallel=None):
+def run(path, *, interval_ms=None, parallel=None, vision_dir=None):
     if interval_ms is None or parallel is None:
         try:
             import booth
@@ -100,7 +100,19 @@ def run(path, *, interval_ms=None, parallel=None):
     use_parallel = parallel if parallel is not None else limits["vision_parallel"]
     step = max(50, int(step))
     use_parallel = bool(use_parallel)
-    base = Path(__file__).resolve().parent / ".vision"
+    root = Path(__file__).resolve().parent
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    if vision_dir is None and __name__ == "__main__" and len(sys.argv) > 3:
+        vision_dir = sys.argv[3]
+    if vision_dir is None:
+        try:
+            import paths
+
+            vision_dir = paths.vision_dir()
+        except ImportError:
+            vision_dir = root / ".vision"
+    base = Path(vision_dir)
     sys.path.insert(0, str(base))
     import av
     import mediapipe as mp

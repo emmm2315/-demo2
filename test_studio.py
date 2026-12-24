@@ -790,6 +790,51 @@ class StudioCase(unittest.TestCase):
             http.server_close()
             thread.join(timeout=5)
 
+    def test_paths_separate_writable_data_from_app_root_with_legacy_fallback(self):
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        from urllib.request import urlopen
+
+        import paths
+
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as legacy_tmp:
+            legacy_root = Path(legacy_tmp)
+            legacy_ocr = legacy_root / ".ocr"
+            (legacy_ocr / "rapidocr_onnxruntime").mkdir(parents=True)
+            with patch.dict(os.environ, {"DAL_HOME": tmp, "RESEARCH_HOME": ""}), patch.object(
+                paths, "APP_ROOT", legacy_root
+            ):
+                for name in ("media", "vision", "ocr"):
+                    install_dir = paths.engine_install_dir(name)
+                    self.assertEqual(install_dir, Path(tmp) / "engines" / name)
+                    self.assertFalse(install_dir.is_relative_to(legacy_root))
+
+                self.assertEqual(paths.ocr_dir(), legacy_ocr)
+                self.assertTrue(booth.has_ocr())
+
+                user_ocr = Path(tmp) / "engines" / "ocr"
+                (user_ocr / "rapidocr_onnxruntime").mkdir(parents=True)
+                self.assertEqual(paths.ocr_dir(), user_ocr)
+                self.assertTrue(booth.has_ocr())
+                self.assertEqual(paths.providers_file(), Path(tmp) / "model-providers.json")
+                self.assertEqual(paths.research_home(), Path(tmp) / "research")
+
+                http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+                thread = threading.Thread(target=http.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with urlopen(f"http://127.0.0.1:{http.server_port}/capabilities", timeout=5) as response:
+                        payload = json.load(response)
+                    self.assertEqual(payload["storage"]["data_home"], str(Path(tmp)))
+                    self.assertEqual(payload["storage"]["ocr"], str(user_ocr))
+                    self.assertTrue(payload["storage"]["readonly_app_root"])
+                finally:
+                    http.shutdown()
+                    http.server_close()
+                    thread.join(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()
