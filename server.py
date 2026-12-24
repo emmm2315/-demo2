@@ -1,11 +1,16 @@
 import asyncio
 import contextlib
+import datetime
+import hashlib
+import ipaddress
 import io
 import json
 import os
 import posixpath
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -20,6 +25,9 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
+SERVER_BUILD = hashlib.sha256(
+    b"".join((ROOT / name).read_bytes() for name in ("server.py", "booth.py", "speech.py"))
+).hexdigest()[:16]
 sys.path.insert(0, str(ROOT / ".deps"))
 from pypdf import PdfReader
 
@@ -109,11 +117,42 @@ def parse_tts_request(payload):
     return TTS_VOICE_MAP[voice], resolved_rate, text, voice, pct
 
 
+def tts_proxy():
+    proxies = urllib.request.getproxies() or {}
+    url = (
+        os.getenv("HTTPS_PROXY")
+        or os.getenv("https_proxy")
+        or os.getenv("HTTP_PROXY")
+        or os.getenv("http_proxy")
+        or proxies.get("https")
+        or proxies.get("http")
+        or ""
+    ).strip()
+    if not url or urllib.request.proxy_bypass("speech.platform.bing.com"):
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme in ("http", "https") and parsed.hostname:
+            return url
+    except ValueError:
+        pass
+    return ""
+
+
 async def _edge_synthesize(text, resolved_voice, resolved_rate):
     import edge_tts
 
     buf = bytearray()
-    comm = edge_tts.Communicate(text, voice=resolved_voice, rate=resolved_rate)
+    proxy = tts_proxy()
+    try:
+        comm = edge_tts.Communicate(
+            text,
+            voice=resolved_voice,
+            rate=resolved_rate,
+            **({"proxy": proxy} if proxy else {}),
+        )
+    except TypeError:
+        comm = edge_tts.Communicate(text, voice=resolved_voice, rate=resolved_rate)
     async for chunk in comm.stream():
         if chunk.get("type") == "audio" and chunk.get("data"):
             buf.extend(chunk["data"])
@@ -360,15 +399,238 @@ class ThreadingHTTPServer(BaseServer):
     # On Windows SO_REUSEADDR can let two local processes bind the same port.
     allow_reuse_address = os.name != "nt"
     allow_reuse_port = False
+    secure = False
+
+
+def _allowed_host(hostname):
+    name = (hostname or "").lower().rstrip(".")
+    if name in ("localhost", socket.gethostname().lower()) or name.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(name)
+        return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+    except ValueError:
+        return False
+
+
+def same_origin(handler):
+    """CSRF guard that works for both localhost and private-LAN phones over HTTP or HTTPS."""
+    origin = handler.headers.get("Origin", "")
+    host_header = handler.headers.get("Host", "")
+    if not origin or not host_header:
+        return False
+    try:
+        o = urllib.parse.urlsplit(origin)
+        h = urllib.parse.urlsplit("//" + host_header)
+        o_port = o.port or (443 if o.scheme == "https" else 80)
+        h_port = h.port or (443 if o.scheme == "https" else 80)
+    except ValueError:
+        return False
+    scheme = "https" if getattr(handler.server, "secure", False) else "http"
+    if o.scheme != scheme or not o.hostname or not h.hostname:
+        return False
+    if o.username or o.password:
+        return False
+    if o_port != h_port or o_port != handler.server.server_port:
+        return False
+    if o.hostname.lower().rstrip(".") != h.hostname.lower().rstrip("."):
+        return False
+    return _allowed_host(h.hostname)
+
+
+def lan_addresses():
+    found = []
+
+    def add(value):
+        try:
+            ip = ipaddress.ip_address(value)
+        except ValueError:
+            return
+        if ip.version == 4 and ip.is_private and not ip.is_loopback and value not in found:
+            found.append(value)
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            add(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            add(info[4][0])
+    except OSError:
+        pass
+    return found
+
+
+def ensure_tls_certificate():
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    folder = Path(studio.home) / "tls"
+    folder.mkdir(parents=True, exist_ok=True)
+    key_path = folder / "key.pem"
+    cert_path = folder / "cert.pem"
+    dns_names = sorted({"localhost", socket.gethostname().lower()})
+    ip_values = sorted({"127.0.0.1", *lan_addresses()})
+
+    def covers(cert):
+        try:
+            ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            dns = {n.lower() for n in ext.get_values_for_type(x509.DNSName)}
+            ips = {str(ip) for ip in ext.get_values_for_type(x509.IPAddress)}
+            not_after = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after.replace(
+                tzinfo=datetime.timezone.utc
+            )
+            return (
+                set(dns_names) <= dns
+                and set(ip_values) <= ips
+                and not_after > datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30)
+            )
+        except (x509.ExtensionNotFound, ValueError):
+            return False
+
+    if key_path.is_file() and cert_path.is_file():
+        try:
+            cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+            if covers(cert):
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                ctx.load_cert_chain(str(cert_path), str(key_path))
+                return ctx
+        except (ValueError, ssl.SSLError):
+            pass
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "DalStudio Local")])
+    sans = [x509.DNSName(d) for d in dns_names] + [
+        x509.IPAddress(ipaddress.ip_address(v)) for v in ip_values
+    ]
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=825))
+        .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    key_path.write_bytes(
+        key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    with contextlib.suppress(OSError):
+        key_path.chmod(0o600)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(str(cert_path), str(key_path))
+    return ctx
+
+
+def lan_info(target):
+    import qrcode
+    import qrcode.image.svg
+
+    server = getattr(target, "server", target)
+    port = server.server_port
+    scheme = "https" if getattr(server, "secure", False) else "http"
+    bound = server.server_address[0]
+    ips = lan_addresses()
+    if bound not in ("0.0.0.0", "::") and bound not in ("127.0.0.1", "localhost", "::1"):
+        urls = [f"{scheme}://{bound}:{port}/"]
+    elif bound in ("0.0.0.0", "::"):
+        urls = [f"{scheme}://{ip}:{port}/" for ip in ips]
+    else:
+        urls = []
+    local_url = f"{scheme}://{'127.0.0.1'}:{port}/"
+    primary = urls[0] if urls else local_url
+    image = qrcode.make(primary, image_factory=qrcode.image.svg.SvgPathImage, border=2, box_size=8)
+    svg = re.sub(r"^<\?xml[^>]*\?>\s*", "", image.to_string().decode("utf-8"))
+    info = {
+        "build": SERVER_BUILD,
+        "scheme": scheme,
+        "port": port,
+        "bound": bound,
+        "urls": urls,
+        "local_url": local_url,
+        "url": primary,
+        "qr": svg,
+        "lan": bool(urls),
+    }
+    if scheme == "https" and urls:
+        return info
+    mobile_port = int(os.getenv("DAL_MOBILE_PORT") or 18766)
+    if mobile_port == port:
+        return info
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ssl._create_unverified_context()),
+        NoRedirect(),
+    )
+    try:
+        with opener.open(f"https://127.0.0.1:{mobile_port}/lan-info", timeout=0.8) as res:
+            peer = json.loads(res.read(262144).decode("utf-8"))
+        if (
+            peer.get("build") == SERVER_BUILD
+            and peer.get("scheme") == "https"
+            and peer.get("lan")
+            and peer.get("urls")
+            and "<svg" in str(peer.get("qr", ""))
+        ):
+            peer["companion"] = True
+            return peer
+    except (OSError, ValueError):
+        pass
+    return info
 
 
 class Handler(BaseHTTPRequestHandler):
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            ssl.SSLError,
+            TimeoutError,
+        ):
+            self.close_connection = True
+
     def reply(self, obj, status=200):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(json.dumps(obj).encode())
+        try:
+            self.wfile.write(json.dumps(obj).encode())
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLError, OSError):
+            self.close_connection = True
 
     def do_GET(self):
         if research.handle(self):
@@ -378,6 +640,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/capabilities":
             return self.reply(
                 {
+                    "build": SERVER_BUILD,
                     "asr": asr_ready(),
                     "vision": booth.has_vision(),
                     "tts": tts_ready(),
@@ -385,6 +648,10 @@ class Handler(BaseHTTPRequestHandler):
                     "voices": TTS_VOICES,
                 }
             )
+        if self.path == "/asr/status":
+            return self.reply(booth.asr_install_status())
+        if self.path == "/lan-info":
+            return self.reply(lan_info(self))
         if self.path not in (
             "/",
             "/app.js",
@@ -410,9 +677,9 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Type",
             {
                 ".html": "text/html; charset=utf-8",
-                ".css": "text/css",
-                ".js": "text/javascript",
-                ".mjs": "text/javascript",
+                ".css": "text/css; charset=utf-8",
+                ".js": "text/javascript; charset=utf-8",
+                ".mjs": "text/javascript; charset=utf-8",
             }[path.suffix],
         )
         self.send_header("Cache-Control", "no-store")
@@ -422,14 +689,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if research.handle(self):
             return
-        port = self.server.server_port
-        if self.headers.get("Origin") != "http://" + self.headers.get("Host", "") or self.headers.get(
-            "Host"
-        ) not in (
-            f"127.0.0.1:{port}",
-            f"localhost:{port}",
-        ):
-            return self.send_error(403)
+        if not same_origin(self):
+            try:
+                unread = int(self.headers.get("Content-Length", "0"))
+                if 0 < unread <= 15000000:
+                    self.rfile.read(unread)
+            except ValueError:
+                pass
+            self.close_connection = True
+            return self.reply({"error": "仅限同源请求。"}, 403)
         if studio.handle(self, infer):
             return
         try:
@@ -437,6 +705,11 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 15000000:
                 raise ValueError()
             data = self.rfile.read(size)
+            if self.path == "/asr/install":
+                payload = json.loads(data)
+                if not isinstance(payload, dict):
+                    raise ValueError()
+                return self.reply(booth.start_asr_install())
             if self.path == "/tts":
                 if size > 65536:
                     return self.reply({"error": "语音参数无效"}, 400)
@@ -469,39 +742,70 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(infer(self.path[1:], json.loads(data)))
         except ResearchError as exc:
             return self.reply({"error": str(exc)}, 502)
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            ssl.SSLError,
+        ):
+            self.close_connection = True
         except Exception as e:  # noqa: BLE001 - untrusted document parsers have multiple error types
             print(type(e).__name__)
         self.reply(None, 400)
 
 
-def same_studio(address):
-    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+def same_studio(address, expected_build=None):
+    client = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ssl._create_unverified_context()),
+        NoRedirect(),
+    )
+    url = address if address.endswith("/") else address + "/"
+    expected = expected_build or SERVER_BUILD
     try:
-        expected = (ROOT / "live.mjs").read_bytes()
-        with client.open(address + "live.mjs", timeout=2) as response:
-            return response.read(len(expected) + 1) == expected
+        with client.open(url + "capabilities", timeout=2) as response:
+            caps = json.loads(response.read(65536).decode("utf-8"))
+        return caps.get("build") == expected
     except (OSError, ValueError):
         return False
 
 
-def launch(open_tab=False):
-    address = "http://127.0.0.1:18765/"
+def launch(open_tab=False, host=None, port=None, https=None):
+    bind_host = host or os.getenv("DAL_HOST") or "127.0.0.1"
+    port = int(port or os.getenv("DAL_PORT") or 18765)
+    use_https = (os.getenv("DAL_HTTPS") == "1") if https is None else bool(https)
+    scheme = "https" if use_https else "http"
+    local_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::") else bind_host
+    url_host = f"[{local_host}]" if ":" in local_host else local_host
+    address = f"{scheme}://{url_host}:{port}/"
     if same_studio(address):
         print(address, flush=True)
         if open_tab:
             webbrowser.open_new_tab(address)
         return
     try:
-        http = ThreadingHTTPServer(("127.0.0.1", 18765), Handler)
+        http = ThreadingHTTPServer((bind_host, port), Handler)
     except OSError as e:
         if same_studio(address):
             print(address, flush=True)
             if open_tab:
                 webbrowser.open_new_tab(address)
             return
-        raise SystemExit("本机端口 18765 不可用，请检查是否有其他程序或旧版答练正在使用。") from e
+        raise SystemExit(
+            f"端口 {port} 被旧版答练或其他程序占用。请先关闭旧的答练命令行窗口（或对应 python 进程），再重新运行 start.bat。"
+        ) from e
+    http.secure = use_https
+    if use_https:
+        ctx = ensure_tls_certificate()
+        http.socket = ctx.wrap_socket(http.socket, server_side=True)
     with http:
-        print(address, flush=True)
+        print("本机地址：" + address, flush=True)
+        if bind_host in ("0.0.0.0", "::") or bind_host not in ("127.0.0.1", "localhost"):
+            for url in lan_info(http).get("urls", []):
+                print("局域网/手机地址：" + url, flush=True)
+            print("手机需与此电脑连接同一 Wi-Fi；Windows 防火墙提示请选择允许“专用网络”。", flush=True)
+            if use_https:
+                print("自签 HTTPS 证书首次打开需在手机浏览器点“高级 → 继续前往”。", flush=True)
         if open_tab:
             webbrowser.open_new_tab(address)
         try:
@@ -510,5 +814,19 @@ def launch(open_tab=False):
             pass
 
 
+def _last_arg(args, flag, default=None):
+    if flag not in args:
+        return default
+    idx = len(args) - 1 - list(reversed(args)).index(flag)
+    return args[idx + 1] if idx + 1 < len(args) else default
+
+
 if __name__ == "__main__":
-    launch("--open" in sys.argv)
+    args = sys.argv[1:]
+    host = "0.0.0.0" if "--lan" in args else None
+    if _last_arg(args, "--host") is not None:
+        host = _last_arg(args, "--host")
+    port_arg = _last_arg(args, "--port")
+    port = int(port_arg) if port_arg is not None else None
+    https = True if "--https" in args else None
+    launch(open_tab="--open" in args, host=host, port=port, https=https)

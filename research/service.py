@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import socket
 import sqlite3
 import threading
 import time
+import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -272,10 +275,33 @@ class Service:
             return send((ROOT / action).read_bytes(), content=ASSETS[action])
         host = handler.headers.get("Host", "")
         port = handler.server.server_port
+        origin = handler.headers.get("Origin", "")
+        scheme = "https" if getattr(handler.server, "secure", False) else "http"
+        try:
+            h = urllib.parse.urlsplit("//" + host)
+            o = urllib.parse.urlsplit(origin)
+            h_name = (h.hostname or "").lower().rstrip(".")
+            o_name = (o.hostname or "").lower().rstrip(".")
+            h_port = h.port or (443 if scheme == "https" else 80)
+            o_port = o.port or (443 if o.scheme == "https" else 80)
+            try:
+                ip = ipaddress.ip_address(h_name)
+                local_host = bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+            except ValueError:
+                local_host = h_name in ("localhost", socket.gethostname().lower())
+            valid_origin = (
+                local_host
+                and bool(h_name)
+                and o_name == h_name
+                and o.scheme == scheme
+                and o_port == h_port
+                and h_port == port
+            )
+        except ValueError:
+            valid_origin = False
         if (
             handler.command != "POST"
-            or host not in (f"127.0.0.1:{port}", f"localhost:{port}")
-            or handler.headers.get("Origin") != "http://" + host
+            or not valid_origin
             or handler.headers.get_content_type() != "application/json"
         ):
             return send({"error": "仅限本机同源请求。"}, 403)

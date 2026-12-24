@@ -49,9 +49,13 @@ const paths = {
   trash: 'M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7m4-7v7',
   chat: 'M4 4h16v13H9l-5 4zM8 9h8m-8 4h5',
   replay: 'M4 4v6h6M4 10a8 8 0 1 1 1 7',
+  phone: 'M7 2.5h10a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM10 5.5h4M11 18.5h2',
+  help: 'M9.2 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4M12 17h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
+  shield: 'M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7zM9 12l2 2 4-4',
+  wifi: 'M3 9q9-7 18 0M6.5 12.5q5.5-4.5 11 0M10 16q2-1.5 4 0M12 19h.01',
 }
 export const icon = (k) =>
-  `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`
+  `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k] || paths.spark}"/></svg>`
 export const btn = (op, label, cls = 'soft', k = '', attributes = '') =>
   `<button type="button" data-op="${op}" data-key="${esc(k)}" class="${cls}" ${attributes}>${label}</button>`
 export const ib = (op, label, i, key = '', extra = '') =>
@@ -80,11 +84,13 @@ export function download(name, content) {
 export const actions = {}
 // Browser-level failures arrive in English; name them the way the rest of the UI does.
 export const reason = (err, fallback = '操作失败，请重新尝试。') =>
-  err?.name === 'TimeoutError' || /timeout/i.test(err?.message || '')
-    ? '本机服务响应超时，请稍后重试。'
-    : /failed to fetch|networkerror|load failed|network request failed/i.test(err?.message || '')
-      ? '无法连接本机服务，请确认它仍在运行。'
-      : err?.message || fallback
+  err?.name === 'AbortError'
+    ? '操作已取消。'
+    : err?.name === 'TimeoutError' || /timeout|timed out/i.test(err?.message || '')
+      ? '本机服务响应超时，请检查服务是否仍在运行后重试。'
+      : /failed to fetch|networkerror|load failed|network request failed/i.test(err?.message || '')
+        ? '无法连接本机服务，请确认服务仍在运行且手机与电脑处于同一网络。'
+        : err?.message || fallback
 export function closeModal() {
   if ($('panel').open) $('panel').close()
 }
@@ -114,6 +120,56 @@ export function modal(title, html, fn = null, ok = '保存', cls = '') {
   return dialog
 }
 actions.closePanel = closeModal
+
+export async function showMobileModal() {
+  modal('手机端访问与练习', '<p>正在读取本机局域网连接信息…</p>')
+  let info
+  try {
+    const res = await fetch('/lan-info', { signal: AbortSignal.timeout?.(5000) })
+    if (!res.ok) throw Error('lan-info unavailable')
+    info = await res.json()
+  } catch {
+    if ($('panel').open) $('dialog-form').querySelector('.dialog-inner').innerHTML = '<p>无法读取局域网信息，请确认本机服务仍在运行。</p>'
+    return
+  }
+  if (!$('panel').open || !$('dialog-form')?.textContent.includes('正在读取')) return
+  const secureNow = window.isSecureContext
+  const httpsReady = info.scheme === 'https'
+  modal(
+    '手机端访问与练习',
+    `<div class="mobile-connect">
+      <div class="line wrap">
+        ${tag(info.lan ? '局域网服务已开启' : '当前仅监听本机地址', info.lan ? 'emerald' : 'amber')}
+        ${tag(httpsReady && info.lan ? 'HTTPS 安全连接 · 支持麦克风' : '局域网 HTTP 下手机麦克风不可用', httpsReady && info.lan ? 'emerald' : 'amber')}
+      </div>
+      ${
+        info.lan
+          ? `<div class="qr-box">${info.qr}</div>
+             <p class="center-note"><b>手机相机扫码进入</b><small>所有地址：${info.urls.map((u) => esc(u)).join('　')}</small></p>
+             <div class="copy-url"><input id="lan-url-input" readonly value="${esc(info.url)}" aria-label="局域网访问地址">${btn('copy-lan-url', '复制地址', 'soft')}</div>`
+          : `<div class="code-box">python -B server.py --lan --https --open --port 18766</div>
+             <p>或在 Windows 文件夹中直接双击 <b>start-mobile.bat</b>（默认独立端口 18766，不影响电脑上的 18765 本机服务）。启动后再次打开本弹窗，这里会直接显示可扫的 HTTPS 二维码。</p>`
+      }
+      <ol class="mobile-steps">
+        <li><b>连接同一 Wi-Fi</b><span>手机与这台电脑需在同一局域网；Windows 防火墙提示出现时勾选“专用网络”并允许。${info.companion ? '当前二维码指向独立运行的手机 HTTPS 服务（端口 ' + esc(info.port) + '）。' : ''}</span></li>
+        <li><b>首次打开信任证书</b><span>${info.lan && httpsReady ? '本服务使用本机自签证书，手机浏览器首次打开请点“高级 → 继续前往”。' : '手机浏览器只允许 HTTPS（或电脑本机 localhost）页面调用麦克风，因此手机模式默认开启 HTTPS。'}</span></li>
+        <li><b>在手机直接导入材料</b><span>项目列表保存在各自浏览器中，手机与电脑不共享页面内的项目库；请在手机页面直接上传 PPT/PDF 或粘贴文字后开始练习。</span></li>
+      </ol>
+    </div>`,
+  )
+  actions['copy-lan-url'] = async () => {
+    const value = $('lan-url-input')?.value || info.url
+    try {
+      await navigator.clipboard.writeText(value)
+    } catch {
+      $('lan-url-input')?.select()
+      document.execCommand?.('copy')
+    }
+    toast('局域网地址已复制')
+  }
+}
+actions['mobile-link'] = showMobileModal
+
 let timer
 export function toast(text, ms = 3600) {
   const box = $('toast')

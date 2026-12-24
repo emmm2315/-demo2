@@ -86,10 +86,17 @@ const nav = [
 const names = ['材料核对', '讲解提纲', '篇幅安排', '问答练习']
 const blocks = () => fileBlocks(docs)
 const text = () => materialText(docs)
+const navIcons = { home: 'home', files: 'files', prep: 'book', records: 'time' }
 const navBtns = () =>
   nav
     .map(([id, label]) =>
-      btn('nav', label, tab === id ? 'tab selected' : 'tab', id, tab === id ? 'aria-current="page"' : ''),
+      btn(
+        'nav',
+        `<span class="nav-ico">${icon(navIcons[id] || 'home')}</span><span class="nav-text">${label}</span>`,
+        tab === id ? 'tab selected' : 'tab',
+        id,
+        tab === id ? 'aria-current="page"' : '',
+      ),
     )
     .join('')
 const primaryAction = () => btn('direct', icon('play') + '直接答辩', 'primary start-btn', '', 'id="direct"')
@@ -120,6 +127,14 @@ async function loadProject(id) {
 async function init() {
   try {
     projects = (await list('projects')).sort((a, b) => b.updated - a.updated)
+    fetch('/capabilities')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((caps) => {
+        if (!caps || inSession()) return
+        capabilities = caps
+        if (project && tab === 'home') home()
+      })
+      .catch(() => {})
     if (projects.length)
       await loadProject(projects.find((p) => p.id === localStorage.getItem(projectKey))?.id || projects[0].id)
     render()
@@ -161,9 +176,10 @@ function go(which, part) {
 function header() {
   $('navigation').innerHTML = project ? navBtns() : ''
   $('account').innerHTML = project
-    ? `<button type="button" class="status-button" data-op="model" title="配置评委模型">评委 · ${connectionName()}</button>
-   <select id="project-picker" aria-label="切换项目">${projects.map((p) => opt(p.id, p.title, project.id)).join('')}<option value="__new">＋ 新建项目</option></select>`
-    : btn('help', '使用说明', 'link')
+    ? `<button type="button" class="status-button" data-op="model" title="配置评委模型"><span class="status-text">评委 · ${connectionName()}</span></button>
+   <select id="project-picker" aria-label="切换项目">${projects.map((p) => opt(p.id, p.title, project.id)).join('')}<option value="__new">＋ 新建项目</option></select>
+   ${ib('mobile-link', '手机连接与扫码', 'phone')}${ib('help', '使用说明', 'help')}`
+    : `${btn('mobile-link', icon('phone') + '手机端', 'soft')}${btn('help', '使用说明', 'soft')}`
   if ($('project-picker'))
     $('project-picker').onchange = async (e) => {
       if (e.target.value === '__new') {
@@ -193,39 +209,50 @@ function render(reset = true) {
 }
 function newProject() {
   main.innerHTML = `<div class="first">
- <div class="new-project"><div class="new-head">
- ${project ? btn('nav', icon('back') + '返回项目', 'link', 'home') : '<small class="kicker">New defense workspace · 新建立项</small>'}
- <h1>先添加你的项目材料</h1>
- <p>上传一次，之后可以直接答辩，也可以分步准备。</p></div>
- <div class="switch">${btn('entry', '上传文件', entryMode === 'file' ? 'selected' : '', 'file')}${btn('entry', '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text')}</div>
+ <div class="new-project">
+ <div class="new-head">
+ ${project ? btn('nav', icon('back') + '返回项目', 'link', 'home') : '<span class="step-badge">本地优先 · 语音陪练工作台</span>'}
+ <h1>${project ? '新建答辩项目' : '从材料开始，练一场真正的答辩'}</h1>
+ <p>上传 PPT 或项目文档，系统会整理评委问题；随后进行限时汇报、语音问答与逐句复盘。</p></div>
+ <div class="switch" role="tablist" aria-label="材料输入方式">${btn('entry', icon('upload') + '上传文件', entryMode === 'file' ? 'selected' : '', 'file')}${btn('entry', icon('edit') + '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text')}</div>
  ${
    entryMode === 'file'
-     ? `<button class="drop" id="drop" data-op="new-file">
-  <span class="upload-icon">${icon('upload')}</span><b>${pendingFiles.length ? esc(initialLabel()) : '拖入文件或点击选择'}</b>
-  <small>${pendingFiles.length ? '点击更换 · 已选 ' + pendingFiles.length + ' 份' : 'PPTX、PDF、DOCX、TXT、MD · 每份不超过 15 MB'}</small></button>`
-     : `<textarea id="source" rows="6" maxlength="500000" aria-label="项目材料" placeholder="简要介绍项目目标、方案和验证结果。">${esc(draft)}</textarea>`
+     ? `<button class="drop ${pendingFiles.length ? 'has-files' : ''}" id="drop" data-op="new-file">
+  <span class="upload-icon">${icon(pendingFiles.length ? 'file' : 'upload')}</span>
+  <b>${pendingFiles.length ? esc(initialLabel()) : '拖入文件到这里，或点击选择'}</b>
+  <small>${pendingFiles.length ? '已选 ' + pendingFiles.length + ' 份 · 点击可重新选择' : '支持 PPTX / PDF / DOCX / TXT / MD · 单份不超过 15 MB'}</small></button>`
+     : `<textarea id="source" rows="6" maxlength="500000" aria-label="项目材料" placeholder="简要介绍项目目标、技术方案、核心数据与验证结果（至少 10 个字）。">${esc(draft)}</textarea>`
  }
  <div class="pair">
  <label>项目名称<input id="project-name" maxlength="60" placeholder="默认沿用文件名"></label>
  <label>答辩场景<select id="contest">${Object.keys(scenarios)
    .map((x) => opt(x, x))
    .join('')}</select></label></div>
- <div role="status" id="import-status"></div>
- <div class="create-row"><small class="under">先在本机解析，创建后再选择是否接入模型。</small><button class="primary wide" data-op="create" id="create">创建项目</button></div></div>
- <aside class="studio-brief"><div><small class="kicker">Rehearsal protocol · 演练规程</small>
-  <h2>把一次答辩完整练下来，留下可回看的证据链</h2>
+ <div role="status" id="import-status" aria-live="polite"></div>
+ <div class="create-row"><small class="under" id="create-hint"></small><button class="primary wide" data-op="create" id="create">创建项目</button></div></div>
+ <aside class="studio-brief"><div>
+  <h2>四步完成一次高质量演练</h2>
   <ol class="spec-list">${[
-    ['原文快照与口径比对', '材料按版本留存，数字和结论能回到原文核对。'],
-    ['全屏导播计时汇报', '汇报时只显示主讲材料和时间，结束后才进入问答。'],
-    ['语音评委逐题追问', '答完一题，评委再决定是否追问，每题最多两层。'],
-    ['回放定位与片段重练', '回到具体片段校对、标记，再单章重讲或单题重答。'],
+    ['原文与口径快照', '每次材料更新保留版本，评委问题能回到原文核对。'],
+    ['限时汇报与语音问答', '评委语音提问，你直接开口回答，实时转写文字。'],
+    ['连续追问与数据核对', '评委根据你的回答决定是否追问、换角度或结束。'],
+    ['回放定位与针对重练', '复盘逐句原话与时间轴，支持单题重答和章节重讲。'],
   ]
-    .map(([a, b], i) => `<li><span>0${i + 1}</span><div><b>${a}</b><small>${b}</small></div></li>`)
+    .map(([a, b], i) => `<li><span>${i + 1}</span><div><b>${a}</b><small>${b}</small></div></li>`)
     .join('')}</ol></div>
-  <div class="spec-note"><b><span>本地优先</span><span>LOCAL-FIRST</span></b>源文件与音视频分片只保存在当前浏览器与本机服务目录。接入外部模型时，才发送必要的材料摘录、转写和统计，不发送录制文件。</div></aside>
+  <div class="spec-note"><b><span>隐私与安全</span><span class="privacy-pill">本地优先</span></b><p>录音录像与材料分片默认只存在当前浏览器和这台电脑的服务目录中；语音转写在本机运行。只有选用外部模型或在线 TTS 时才会发送对应必要文本。</p></div></aside>
  </div>`
   function state() {
-    $('create').disabled = entryMode === 'file' ? !pendingFiles.length : materialSize(draft) < 10
+    const size = materialSize(draft)
+    $('create').disabled = entryMode === 'file' ? !pendingFiles.length : size < 10
+    $('create-hint').textContent =
+      entryMode === 'file'
+        ? pendingFiles.length
+          ? `已选择 ${pendingFiles.length} 份材料，将在本机解析；创建后再选择是否接入模型。`
+          : '选择至少一份材料后即可创建。文件先在本机解析。'
+        : size < 10
+          ? `再输入 ${10 - size} 字即可创建。建议包含项目目标、方案和验证结果。`
+          : `已输入 ${size} 字，将在本机解析；创建后再选择是否接入模型。`
   }
   state()
   if ($('source'))
@@ -459,35 +486,37 @@ function home() {
   const deck = docs[0],
     v = current(),
     past = sessions[0]
-  main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.contest)}　/　项目首页</small>
- <h1>${esc(project.title)} ${ib('rename', '重命名', 'edit')}</h1></div>
+  main.innerHTML = `<div class="title-row home-hero"><div><span class="tag">${esc(project.contest)}</span><h1>${esc(project.title)} ${ib('rename', '重命名', 'edit')}</h1>
+ <p>主讲材料 V${v.number} · ${deck.pages.length} 页 · 已完成 ${sessions.filter((s) => s.confirmed).length} 场练习</p></div>
  <div class="line home-actions">${btn('nav', icon('book') + '分步准备', 'soft', 'prep')}${primaryAction()}</div></div>
  ${materialNotes()}
  <div class="overview">
-  <article class="active-file"><div class="between line"><h2>本次主讲材料 ${tag('V' + v.number, 'ink')}</h2>${btn('pick-deck', '切换版本', 'link')}</div>
+  <article class="active-file"><div class="line between wrap card-head-row"><h2>本次主讲材料 ${tag('V' + v.number, 'ink')}</h2>${btn('pick-deck', '切换版本', 'soft')}</div>
    <button id="deck-preview" class="paper" data-op="preview-doc" data-key="${deck.id}" aria-label="预览主讲材料">
-     ${slide(deck, 0)}<span class="zoom">${icon('crop')}预览</span>
+     ${slide(deck, 0)}<span class="zoom">${icon('crop')}预览大图</span>
    </button>
-   <div class="line between details-row"><div class="grow"><b>${esc(deck.name)}</b>
-    <small>V${v.number}　·　${deck.pages.length} ${deck.render === 'text' ? '段 · 文字版' : '页'}　·　${date(deck.created)} 上传</small></div>
+   <div class="line between details-row wrap"><div class="grow"><b>${esc(deck.name)}</b>
+    <small>V${v.number} · ${deck.pages.length} ${deck.render === 'text' ? '段 · 文字版' : '页'} · ${date(deck.created)} 上传</small></div>
     ${btn('more-files', icon('add') + '补充材料', 'soft')}</div>
   </article>
   <div class="overview-side">
-   <article class="next-steps"><small class="kicker">Standard session · 正式演练流程</small><h2>完整汇报 + 评委提问</h2>
-     <p>按自己的节奏讲完，再由一位评委提问。整场结束后才显示反馈。</p>
+   <article class="next-steps"><div class="line between"><span class="tag emerald">推荐入口</span><span class="tag ${capabilities.asr ? '' : 'amber'}">${capabilities.asr ? '本机语音转写已就绪' : '设备页可安装语音转写'}</span></div>
+     <h2>完整汇报 + AI 评委语音问答</h2>
+     <p>设备确认后先汇报，再听评委提问并直接开口作答。边说边转文字，结束后生成可回放的复盘。</p>
      <div class="route">
        ${[
-         ['设备检查', '确认时长和录制授权'],
+         ['设备与授权', '检查麦克风并确认时长'],
          ['限时汇报', '翻页讲解，评委静听'],
-         ['评委问答', '答完一题，再决定是否追问'],
-         ['回放与重练', '从具体片段开始改进'],
+         ['语音问答', '实时转写，逐题追问'],
+         ['复盘重练', '回放对照，单题重答'],
        ]
-         .map(([a, b], i) => `<div><span>STEP 0${i + 1}</span><b>${a}</b><small>${b}</small></div>`)
+         .map(([a, b], i) => `<div><span>0${i + 1}</span><b>${a}</b><small>${b}</small></div>`)
          .join('')}
      </div>
+     <div class="start-inline">${btn('direct', icon('mic') + '开始设备检查', 'primary wide')}${btn('mobile-link', icon('phone') + '用手机练', 'soft')}</div>
    </article>
-   <article class="last-record"><div class="line between"><h2>上次答辩</h2>${btn('nav', '全部记录', 'link', 'records')}</div>
-   ${past ? sessionRow(past) : '<p class="empty">还没有答辩记录。完成第一场后，可以从这里回到原片段。</p>'}
+   <article class="last-record"><div class="line between"><h2>最近答辩</h2>${btn('nav', '全部记录', 'link', 'records')}</div>
+   ${past ? sessionRow(past) : '<p class="empty">还没有答辩记录。完成第一场后，可以从这里回到当时的片段。</p>'}
    </article>
   </div>
  </div><div id="import-status" role="status"></div>`
@@ -1048,7 +1077,7 @@ Object.assign(actions, {
   help: () =>
     modal(
       '第一次使用答练',
-      `<p>上传主讲 PPT、PDF 或粘贴项目描述。创建后选择模型，也可先使用本地规则。</p><p>正式答辩时可隐藏预览，用左右方向键翻页。录制和本机分析需成员知情同意。先结束汇报，再进行问答，最后确认结束整场。</p><p>现场录制默认保留在本机。无法使用摄像头时可以明确切换成仅录音或文字练习。</p>`,
+      `<p><b>1. 导入材料</b>：上传 PPTX、PDF、DOCX，或直接粘贴项目文字。创建后可选本地规则评委、本机 Codex 或兼容 API。</p><p><b>2. 语音陪练</b>：在设备检查页打开“本机语音转文字”（未安装可一键安装）。开始后直接开口汇报和回答，每说完一句会自动识别并显示文字；也可随时点“补充文字”。</p><p><b>3. 流程与中断</b>：汇报结束后点“结束汇报，进入问答”。如果摄像头画面意外中断，麦克风录音和语音问答会继续；结束答辩后可在复盘里校对文字并重答。</p><p><b>4. 手机练习</b>：点右上角手机图标查看二维码与 HTTPS 局域网启动方法。项目库按浏览器隔离，请在手机页面直接导入材料。手机和电脑都请保持浏览器有存储空间并佩戴耳机。</p>`,
     ),
   nav: (which) => {
     if (!updating) go(which)

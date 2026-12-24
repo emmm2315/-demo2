@@ -223,10 +223,11 @@ export async function report({
     ${oldUrl && url ? btn('compare', '从对应片段开始对比', 'soft') : ''}</article>`
         : ''
     }
-    <article class="cinema-stage" id="replay">
+    <article class="cinema-stage ${mode === 'text' ? 'text-only' : ''}" id="replay">
+      ${mode === 'text' ? `<div class="text-review-note">${icon('file')}<div><b>文字练习复盘</b><small>本场未采集音视频，以下按当时材料、页码与文字记录进行审校。</small></div></div>` : ''}
       <div class="dual-monitors">
-       <div class="monitor"><div class="monitor-head"><b>现场录制回放</b><span class="line">${url ? btn('play-segment', icon('play') + '播放本段', 'soft') : ''}${url ? btn('save-video', '保存录像', 'link') : ''}</span></div>
-        <div id="playback">${player('player', url, s)}</div><small id="media-warning" role="status"></small></div>
+       ${mode === 'text' ? '' : `<div class="monitor"><div class="monitor-head"><b>现场录制回放</b><span class="line">${url ? btn('play-segment', icon('play') + '播放本段', 'soft') : ''}${url ? btn('save-video', '保存录像', 'link') : ''}</span></div>
+        <div id="playback">${player('player', url, s)}</div><small id="media-warning" role="status"></small></div>`}
        <div class="monitor"><div class="monitor-head review-page"><small id="page-status"></small><span class="line">${ib('prev-page', '上一页', 'left')}${ib('next-page', '下一页', 'right')}</span></div>
         <div id="review-slide"></div></div>
       </div>
@@ -238,7 +239,7 @@ export async function report({
              `<button type="button" class="tl-seg ${c.kind} ${i === index ? 'active' : ''}" data-op="locate" data-key="${i}" style="flex: ${Math.max(1, c.to - c.from)} 1 0%" title="${esc(c.name)}"><span>${esc(c.name)}</span></button>`,
          )
          .join('')}</div>
-       <div class="timeline-foot"><div class="timeline-markers"><span><i></i>${Math.max(0, s.pages.length - 1)} 次翻页</span><span class="cobalt"><i></i>${m.handoffs.length} 次成员交接</span><span class="amber"><i></i>${m.pauses.length} 处发言间隔</span></div>
+       <div class="timeline-foot"><div class="timeline-markers"><span><i></i>${Math.max(0, s.pages.length - 1)} 次翻页</span><span class="cobalt"><i></i>${m.handoffs.length} 次成员交接</span><span class="amber"><i></i>${mode === 'text' ? s.cues.length + ' 段文字记录' : m.pauses.length + ' 处发言间隔'}</span></div>
         ${btn('change-section', icon('edit') + '编辑分段', 'link')}</div>
       </div>
     </article>
@@ -269,8 +270,10 @@ export async function report({
   function details(m) {
     const screen = s.visual
     const visual =
-      !url || mode !== 'video'
-        ? '没有视频证据，跳过画面分析。'
+      mode === 'text'
+        ? '文字练习未采集画面，因此不包含画面分析。'
+        : !url || mode !== 'video'
+          ? '没有视频证据，跳过画面分析。'
         : s.partial
           ? '录像不完整，跳过画面判断。'
           : screen?.skipped ||
@@ -285,11 +288,14 @@ export async function report({
       <div class="measurements">
       <div><small>实际汇报 / 目标</small><b>${clock(m.total)} / ${clock(s.settings.talk * 60000)}</b></div>
       <div><small>问答 / 预算</small><b>${clock(qDuration)} / ${clock(s.settings.ask * 60000)}</b></div>
-      <div><small>有效发言语速</small><b>${m.speed ? m.speed + ' 字/分钟' : '样本不足'}</b></div>
-      <div><small>疑似口头语</small><b>${m.fillers.length} 次${m.fillerRate ? ' · ' + m.fillerRate + ' 次/分' : ''}</b></div>
+      <div><small>${mode === 'text' ? '发言语速（需语音）' : '有效发言语速'}</small><b>${mode === 'text' ? '未采集语音' : m.speed ? m.speed + ' 字/分钟' : '样本不足'}</b></div>
+      <div><small>${mode === 'text' ? '口头语（需语音）' : '疑似口头语'}</small><b>${mode === 'text' ? '未采集语音' : m.fillers.length + ' 次' + (m.fillerRate ? ' · ' + m.fillerRate + ' 次/分' : '')}</b></div>
       </div>
       <div class="pair details-pair"><div><h3>章节用时</h3>${m.pageTime.map((r) => `<div class="times-row"><span>${esc(r.title)}</span><b>${clock(r.seconds * 1000)} · ${r.pct}%</b><i style="width:${r.pct}%"></i></div>`).join('') || '<p>本次只练问答。</p>'}</div>
-      <div><h3>待回听片段</h3><p>${m.pauses.length} 处发言间隔。静音本身无法说明忘词。</p>
+      ${
+        mode === 'text'
+          ? `<div><h3>文字记录</h3><p>共 ${s.cues.length} 段手动输入。选择上方章节即可核对原文、校对内容或针对该段重练。</p>${m.handoffs.map((h) => btn('seek', clock(h.at) + ' 交接到 ' + esc(h.who), 'cue', h.at)).join('')}</div>`
+          : `<div><h3>待回听片段</h3><p>${m.pauses.length} 处发言间隔。静音本身无法说明忘词。</p>
       ${m.pauses
         .slice(0, 12)
         .map((f) =>
@@ -305,7 +311,8 @@ export async function report({
         .slice(0, 10)
         .map((f) => btn('seek', clock(f.at) + '　' + esc(f.quote), 'cue', f.at))
         .join('')}
-      ${m.handoffs.map((h) => btn('seek', clock(h.at) + ' 交接到 ' + esc(h.who) + (h.ms != null ? ' · 间隔约 ' + (h.ms / 1000).toFixed(1) + ' 秒' : ''), 'cue', h.at)).join('')}</div></div>
+      ${m.handoffs.map((h) => btn('seek', clock(h.at) + ' 交接到 ' + esc(h.who) + (h.ms != null ? ' · 间隔约 ' + (h.ms / 1000).toFixed(1) + ' 秒' : ''), 'cue', h.at)).join('')}</div>`
+      }</div>
       ${
         m.repeats.length
           ? `<h3>成员间相似讲解</h3><p>发言内容相似，建议回听确认是否必要。</p>${m.repeats
@@ -319,8 +326,8 @@ export async function report({
       }
       <h3>画面与覆盖范围</h3><p>${esc(visual)}</p>
       ${(screen?.ranges || []).map((x) => btn('seek', clock(x.from) + '–' + clock(x.to) + '　' + (x.kind === 'tilt' ? '头部倾角较大，请核对是否低头' : '未稳定检测到正脸，可能出画或遮挡'), 'cue', x.from)).join('')}
-      <details><summary>统计口径与限制</summary><p>按本机音量采样估计发言区间，排除评委播报。转写字数除以有效发言分钟数，包含手动校对。翻页、交接、标记演示和较长静音分别呈现。语音录制缺失时不估算语速。画面以约一秒一次取样，连续五秒以上才列为待核对，不推断心理状态。</p></details>
-      <details><summary>完整问答与原始记录</summary>${s.segments.map((c) => `<div class="log-row"><b>${clock(c.from)} · ${esc(c.title)}</b><p>${esc(c.text || '暂无转写')}</p>${c.before ? `<small>校对前　${esc(c.before)}</small>` : ''}</div>`).join('')}</details>
+      <details><summary>统计口径与限制</summary><p>${mode === 'text' ? '文字模式只统计实际用时、翻页、成员交接与手动输入。由于未采集语音，不计算发言语速、口头语或静音区间；内容重合度仅供回查，仍需结合原文判断。' : '按本机音量采样估计发言区间，排除评委播报。转写字数除以有效发言分钟数，包含手动校对。翻页、交接、标记演示和较长静音分别呈现。语音录制缺失时不估算语速。画面以约一秒一次取样，连续五秒以上才列为待核对，不推断心理状态。'}</p></details>
+      <details><summary>完整问答与原始记录</summary>${s.segments.map((c) => `<div class="log-row"><b>${clock(c.from)} · ${esc(c.title)}</b><p>${esc(c.text || (mode === 'text' ? '暂无文字记录' : '暂无转写'))}</p>${c.before ? `<small>校对前　${esc(c.before)}</small>` : ''}</div>`).join('')}</details>
     </article>`
   }
   function bindPlayer() {
