@@ -313,9 +313,8 @@ class Research:
                 return None, readable_error(exc)
 
         with ThreadPoolExecutor(max_workers=5) as workers:
-            # Start the requests together, then spend the limited media budget
-            # in priority order, independent of which host returned first.
             jobs = [workers.submit(fetch, x) for x in chosen]
+            pending_media = []
             for row, job in zip(chosen, jobs):
                 self.check()
                 page, error = job.result()
@@ -323,14 +322,23 @@ class Research:
                     row["status"] = "unavailable"
                     self.event("skip", row["title"], url=row["url"], reason=error)
                     continue
-                self.index(row, page)
+                media_info = self.index(row, page, defer_media=True)
+                if media_info and len(pending_media) < 3 - self.media_count:
+                    pending_media.append(media_info)
+        if pending_media:
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                jobs = [workers.submit(self.sample_media, *item) for item in pending_media]
+                for item, job in zip(pending_media, jobs):
+                    self.check()
+                    timed = job.result()
+                    self.finish_media(*item, timed)
 
-    def index(self, row, page):
+    def index(self, row, page, defer_media=False):
         checksum = digest(page)
         if checksum in self.seen_text and page["text"]:
             row["status"] = "duplicate"
             self.event("skip", row["title"], url=row["url"], reason="内容重复")
-            return
+            return None
         self.seen_text.add(checksum)
         level = page["level"]
         sid = "S" + str(len(self.read) + 1)
@@ -346,6 +354,7 @@ class Research:
             "size": len(article),
             "quotes": [],
         }
+        pending = None
         timed = None
         if (
             (page["videos"] or page["tracks"] or level == "metadata")
@@ -353,12 +362,11 @@ class Research:
             and self.media_tried < 4
         ):
             self.media_tried += 1
-            self.event("media", "尝试读取媒体 · " + info["title"][:95], url=page["url"])
-            timed = media.sample(page, self.event, self.cancel, self.model)
-            if timed:
-                self.media_count += 1
-                info["level"] = timed[0]
-                info["segments"] = len(timed[1])
+            if defer_media:
+                pending = (sid, row, page)
+            else:
+                self.event("media", "尝试读取媒体 · " + info["title"][:95], url=page["url"])
+                timed = media.sample(page, self.event, self.cancel, self.model)
         self.check()
         self.read[sid] = info
         row["status"] = info["level"]
@@ -370,10 +378,6 @@ class Research:
         if level in ("page", "pdf") and len(article) >= 48:
             for offset, part in windows(article, self.keys):
                 pieces.append((part, level, offset, None))
-        if timed:
-            segments = sorted(timed[1], key=lambda s: len(terms(s["text"]) & self.keys), reverse=True)
-            for seg in sorted(segments[:40], key=lambda s: s["at"]):
-                pieces.append((seg["text"], timed[0], 0, seg["at"]))
         for i, (piece, kind, offset, at) in enumerate(pieces, 1):
             block = {"id": f"{sid}.{i}", "level": kind, "text": piece, "offset": offset}
             if at is not None:
@@ -383,6 +387,38 @@ class Research:
         if not pieces and not timed:
             info["level"] = "metadata"
         self.event("read", info["title"], url=info["url"], id=sid, level=info["level"], size=len(article))
+        if timed:
+            self.finish_media(sid, row, page, timed)
+        return pending
+
+    def sample_media(self, sid, row, page):
+        self.check()
+        info = self.read[sid]
+        self.event("media", "尝试读取媒体 · " + info["title"][:95], url=page["url"])
+        timed = media.sample(page, self.event, self.cancel, self.model)
+        self.check()
+        return timed
+
+    def finish_media(self, sid, row, page, timed):
+        if not timed:
+            return
+        info = self.read[sid]
+        self.media_count += 1
+        info["level"] = timed[0]
+        info["segments"] = len(timed[1])
+        row["status"] = info["level"]
+        segments = sorted(timed[1], key=lambda s: len(terms(s["text"]) & self.keys), reverse=True)
+        for seg in sorted(segments[:40], key=lambda s: s["at"]):
+            i = len(info["quotes"]) + 1
+            block = {
+                "id": f"{sid}.{i}",
+                "level": timed[0],
+                "text": seg["text"],
+                "offset": 0,
+                "at": seg["at"],
+            }
+            self.blocks[block["id"]] = block
+            info["quotes"].append(block["id"])
 
     def context(self):
         return {
@@ -469,7 +505,12 @@ class Research:
             if l.get("channel") == "video" and len(l["query"]) < 22
         )
         self.keys.update(terms(" ".join(self.gaps)))
-        self.lookup(steer["lookups"])
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            lookups = workers.submit(self.lookup, steer["lookups"])
+            reading = workers.submit(self.collect, picked)
+            self.check()
+            lookups.result()
+            reading.result()
         new = [r for r in self.candidates(55, require_match=True) if canonical(r["url"]) not in before]
         videos = [x for x in self.candidates(65, require_match=True) if x["kind"] == "video"]
         prioritized = list(

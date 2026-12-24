@@ -1,0 +1,795 @@
+"""Protocol, isolation and consent tests. All storage uses temporary directories."""
+
+import http.client
+import io
+import json
+import math
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / ".deps"))
+
+import booth
+import server
+from booth import StateError, Studio
+from screening import face_angles, frame_state, pose_state, ranges
+from speech import utterances
+
+
+class StudioCase(unittest.TestCase):
+    def test_word_offsets_are_not_rounded_to_whole_seconds(self):
+        words = [
+            SimpleNamespace(start=0.224, end=0.8, word="第一句。"),
+            SimpleNamespace(start=0.92, end=1.308, word="第二句"),
+            SimpleNamespace(start=2.032, end=2.594, word="再补充"),
+        ]
+        line = SimpleNamespace(text="第一句。第二句再补充", words=words)
+        cues = list(utterances([line]))
+        self.assertEqual(
+            [(x["at"], x["end"]) for x in cues], [(0.224, 0.8), (0.92, 1.308), (2.032, 2.594)]
+        )
+        self.assertEqual("".join(x["text"] for x in cues), line.text)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.db = Studio(Path(temp.name))
+        self.sid = str(uuid.uuid4())
+        self.db.begin("owner", self.sid, "v1")
+
+    def call(self, action, data=None, fn=None, owner="owner"):
+        return self.db.api(owner, self.sid, action, data or {}, fn or Mock())
+
+    def test_version_lock_and_permission(self):
+        self.assertRaises(StateError, self.db.begin, "owner", self.sid, "v2")
+        self.assertRaises(StateError, self.db.begin, "stranger", self.sid, "v1")
+        self.assertRaises(StateError, self.db.append, "stranger", self.sid, 1, b"hello")
+        self.call("erase", owner="stranger")
+        self.db.ensure("owner", self.sid, "recording")
+
+    def test_confirmation_and_idempotency(self):
+        fn = Mock(return_value={"summary": "ok", "findings": []})
+        self.assertRaises(StateError, self.call, "report", {}, fn)
+        self.assertRaises(StateError, self.call, "screen", {}, fn)
+        self.assertRaises(StateError, self.call, "finish", {"confirmed": False, "expected": 0})
+        fn.assert_not_called()
+        for _ in range(2):
+            result = self.call("finish", {"confirmed": True, "expected": 0})
+            self.assertEqual(result["state"], "sealed")
+            self.call("report", {"segments": []}, fn)
+        self.assertEqual(fn.call_count, 1)
+        self.assertRaises(StateError, self.call, "judge", {}, fn)
+        self.assertRaises(StateError, self.call, "report", {}, fn, "wrong")
+        self.call("report", {"segments": ["corrected"], "revision": 1}, fn)
+        self.assertEqual(fn.call_count, 2)
+
+    def test_partial_chunks_and_recovery(self):
+        self.db.append("owner", self.sid, 0, b"abc")
+        self.assertTrue(self.db.append("owner", self.sid, 0, b"abc")["duplicate"])
+        self.assertRaises(StateError, self.db.append, "owner", self.sid, 0, b"def")
+        self.db.append("owner", self.sid, 2, b"xyz")
+        self.assertEqual(self.call("finish", {"confirmed": True, "expected": 3})["missing"], [1])
+        self.db.ensure("owner", self.sid, "recording")
+        self.db.append("owner", self.sid, 1, b"def")
+        self.assertEqual(self.call("finish", {"confirmed": True, "expected": 3})["state"], "sealed")
+        self.assertRaises(StateError, self.db.append, "owner", self.sid, 3, b"extra")
+        self.call("erase")
+        with self.db.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM parts").fetchone()[0], 0)
+        self.assertRaises(StateError, self.call, "report")
+
+    def test_incomplete_media_excluded(self):
+        msg = self.call("finish", {"confirmed": True, "expected": 1, "partial": True})
+        self.assertEqual(msg["missing"], [0])
+        self.assertIn("skipped", self.call("screen"))
+
+    def test_no_ratings_from_brief_or_uncertain_frames(self):
+        self.assertEqual(ranges([(0, "tilt"), (1000, "tilt"), (5000, "normal")]), [])
+        self.assertEqual(
+            ranges([(n * 1000, "unclear") for n in range(7)]),
+            [{"kind": "unclear", "from": 0, "to": 6000}],
+        )
+        self.assertEqual(ranges([(n * 1000, "group") for n in range(8)]), [])
+
+    def test_pose_rules_require_visible_landmarks_and_sustained_actions(self):
+        landmarks = [SimpleNamespace(x=0.5, y=0.5, visibility=1.0) for _ in range(33)]
+        landmarks[11] = SimpleNamespace(x=0.40, y=0.30, visibility=1.0)
+        landmarks[12] = SimpleNamespace(x=0.60, y=0.30, visibility=1.0)
+        landmarks[23] = SimpleNamespace(x=0.43, y=0.70, visibility=1.0)
+        landmarks[24] = SimpleNamespace(x=0.57, y=0.70, visibility=1.0)
+        landmarks[0] = SimpleNamespace(x=0.50, y=0.12, visibility=1.0)
+        landmarks[15] = SimpleNamespace(x=0.20, y=0.60, visibility=1.0)
+        landmarks[16] = SimpleNamespace(x=0.80, y=0.60, visibility=1.0)
+        self.assertEqual(pose_state(landmarks), "normal")
+        landmarks[0].y = 0.32
+        self.assertEqual(pose_state(landmarks), "down")
+        landmarks[0].y = 0.12
+        landmarks[15].x, landmarks[15].y = 0.50, 0.13
+        self.assertEqual(pose_state(landmarks), "hand_face")
+        landmarks[15].x, landmarks[15].y = 0.20, 0.60
+        landmarks[12].y = 0.55
+        self.assertEqual(pose_state(landmarks), "lean")
+        landmarks[12].y = 0.30
+        landmarks[11].visibility = 0.1
+        self.assertEqual(pose_state(landmarks), "framing")
+
+    def test_chat_completion_retries_without_response_format_on_http_400(self):
+        from providers import chat_completion
+
+        bodies = []
+        opener = Mock()
+
+        def open_(req, timeout=60):
+            bodies.append(json.loads(req.data.decode("utf-8")))
+            if len(bodies) == 1:
+                raise urllib.error.HTTPError(req.full_url, 400, "bad request", None, io.BytesIO(b""))
+            return io.BytesIO(
+                json.dumps({"choices": [{"message": {"content": '{"ok": true}'}}]}).encode("utf-8")
+            )
+
+        opener.open.side_effect = open_
+        connection = {
+            "id": "test",
+            "name": "测试接口",
+            "url": "https://api.example.com/v1/chat/completions",
+            "model": "test-model",
+            "key": "test-key",
+        }
+        with patch("providers.urllib.request.build_opener", return_value=opener):
+            result = chat_completion(
+                connection, [{"role": "user", "content": "hi"}], json_mode=True, timeout=5
+            )
+        self.assertEqual(result, '{"ok": true}')
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("response_format", bodies[0])
+        self.assertNotIn("response_format", bodies[1])
+
+    def test_frame_state_uses_face_angles_without_overriding_pose_anomalies(self):
+        landmarks = [SimpleNamespace(x=0.5, y=0.5, visibility=1.0) for _ in range(33)]
+        landmarks[11] = SimpleNamespace(x=0.40, y=0.30, visibility=1.0)
+        landmarks[12] = SimpleNamespace(x=0.60, y=0.30, visibility=1.0)
+        landmarks[23] = SimpleNamespace(x=0.43, y=0.70, visibility=1.0)
+        landmarks[24] = SimpleNamespace(x=0.57, y=0.70, visibility=1.0)
+        landmarks[0] = SimpleNamespace(x=0.50, y=0.12, visibility=1.0)
+        landmarks[15] = SimpleNamespace(x=0.20, y=0.60, visibility=1.0)
+        landmarks[16] = SimpleNamespace(x=0.80, y=0.60, visibility=1.0)
+
+        def rotation(axis, degree):
+            a = math.radians(degree)
+            c, s = math.cos(a), math.sin(a)
+            m = [[1.0 if i == j else 0.0 for j in range(4)] for i in range(4)]
+            if axis == "x":
+                m[1][1], m[1][2], m[2][1], m[2][2] = c, -s, s, c
+            elif axis == "y":
+                m[0][0], m[0][2], m[2][0], m[2][2] = c, s, -s, c
+            else:
+                m[0][0], m[0][1], m[1][0], m[1][1] = c, -s, s, c
+            return m
+
+        self.assertEqual(frame_state([landmarks], [rotation("z", 30)]), "tilt")
+        self.assertEqual(frame_state([landmarks], [rotation("y", 40)]), "away")
+        self.assertEqual(frame_state([landmarks], [rotation("x", 35)]), "down")
+        pitch, yaw, roll = face_angles(rotation("z", 30))
+        self.assertAlmostEqual(roll, 30, places=5)
+        self.assertAlmostEqual(pitch, 0, places=5)
+        self.assertAlmostEqual(yaw, 0, places=5)
+        self.assertEqual(frame_state([landmarks], []), "normal")
+        self.assertEqual(frame_state([landmarks, landmarks], [rotation("z", 30)]), "group")
+
+        landmarks[15].x, landmarks[15].y = 0.50, 0.13
+        self.assertEqual(frame_state([landmarks], [rotation("z", 40)]), "hand_face")
+        landmarks[15].x, landmarks[15].y = 0.20, 0.60
+        landmarks[12].y = 0.55
+        self.assertEqual(frame_state([landmarks], [rotation("y", 45)]), "lean")
+
+    def test_analyze_cache_ignores_visual_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            studio = Studio(Path(tmp) / "home")
+            studio.begin("owner", "s1", "v1")
+            studio.close("owner", "s1", {"confirmed": True, "expected": 0, "partial": True})
+            calls = []
+
+            def call(kind, body):
+                calls.append(body)
+                return {"summary": "ok", "findings": []}
+
+            body = {
+                "material": "m",
+                "segments": [{"id": "a", "text": "开场介绍"}],
+                "metrics": {"talk": 1},
+                "revision": 1,
+                "visual": {"samples": 2, "ranges": []},
+            }
+            first = studio.analyze("owner", "s1", body, call)
+            # 端侧姿态结果变化不影响评分缓存：同一份输入直接命中缓存。
+            again = studio.analyze("owner", "s1", dict(body, visual={"samples": 9, "ranges": [{"kind": "away"}]}), call)
+            self.assertEqual(first, {"summary": "ok", "findings": []})
+            self.assertEqual(again, first)
+            self.assertEqual(len(calls), 1)
+
+    def test_screening_run_detects_face_and_pose_in_parallel(self):
+        import screening
+
+        barrier = threading.Barrier(2)
+
+        def lm(x, y):
+            return SimpleNamespace(x=x, y=y, visibility=1.0)
+
+        landmarks = [lm(0.5, 0.5)] * 33
+        landmarks[11] = lm(0.40, 0.30)
+        landmarks[12] = lm(0.60, 0.30)
+        landmarks[23] = lm(0.43, 0.70)
+        landmarks[24] = lm(0.57, 0.70)
+        landmarks[0] = lm(0.50, 0.10)
+        landmarks[15] = lm(0.20, 0.60)
+        landmarks[16] = lm(0.80, 0.60)
+        identity = [[1.0 if i == j else 0.0 for j in range(4)] for i in range(4)]
+
+        class FaceModel:
+            def __init__(self):
+                self.calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def detect(self, picture):
+                self.calls += 1
+                # 若两个模型被串行调用，先到的这一侧会超时失败。
+                barrier.wait(timeout=5)
+                return SimpleNamespace(facial_transformation_matrixes=[identity])
+
+        class PoseModel:
+            def __init__(self):
+                self.calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def detect(self, picture):
+                self.calls += 1
+                barrier.wait(timeout=5)
+                return SimpleNamespace(pose_landmarks=[landmarks])
+
+        face_model, pose_model = FaceModel(), PoseModel()
+
+        class Landmarker:
+            def __init__(self, model):
+                self.model = model
+
+            def create_from_options(self, options):
+                return self.model
+
+        options = lambda **kwargs: SimpleNamespace(**kwargs)
+        fake_mp = SimpleNamespace(
+            ImageFormat=SimpleNamespace(SRGB="srgb"),
+            Image=lambda image_format, data: SimpleNamespace(image_format=image_format, data=data),
+            tasks=SimpleNamespace(
+                BaseOptions=options,
+                vision=SimpleNamespace(
+                    FaceLandmarkerOptions=options,
+                    PoseLandmarkerOptions=options,
+                    FaceLandmarker=Landmarker(face_model),
+                    PoseLandmarker=Landmarker(pose_model),
+                ),
+            ),
+        )
+
+        class Frame:
+            def __init__(self, t):
+                self.time = t
+
+            def to_ndarray(self, format=None):
+                return "rgb-bytes"
+
+        class Stream:
+            def __init__(self):
+                self.streams = SimpleNamespace(video=[object()])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def decode(self, video=0):
+                return [Frame(0.0), Frame(1.0), Frame(2.0)]
+
+        fake_av = SimpleNamespace(open=Mock(return_value=Stream()))
+        with patch.dict(sys.modules, {"av": fake_av, "mediapipe": fake_mp}):
+            result = screening.run("fake.webm")
+        # 两模型都在线程池中被调用，且每帧结果与 frame_state 直接计算一致。
+        self.assertEqual(face_model.calls, 3)
+        self.assertEqual(pose_model.calls, 3)
+        state = screening.frame_state([landmarks], [identity])
+        self.assertEqual(result["samples"], 3)
+        self.assertEqual(result["to"], 2000)
+        self.assertEqual(result["multi"], 0)
+        self.assertEqual(result["pose"], True)
+        self.assertEqual(result["ranges"], screening.ranges([(0, state), (1000, state), (2000, state)])[:40])
+
+    def test_provider_store_separates_purposes_and_never_returns_secrets(self):
+        from providers import ProviderStore
+
+        with tempfile.TemporaryDirectory() as tmp, patch("providers.public_address", return_value=True):
+            store = ProviderStore(Path(tmp) / "providers.json")
+            saved = store.save(
+                {
+                    "preset": "moonshot",
+                    "key": "secret-not-for-browser",
+                    "use_training": True,
+                    "use_research": True,
+                }
+            )
+            self.assertNotIn("key", saved)
+            self.assertNotIn("key", store.state()["saved"][0])
+            self.assertEqual(store.active("training")["model"], "kimi-k3.2-flash")
+            self.assertEqual(store.active("research")["id"], "moonshot")
+            store.select("local", "training")
+            self.assertIsNone(store.read()["active"]["training"])
+            self.assertEqual(store.active("research")["id"], "moonshot")
+            raw = store.path.read_text(encoding="utf-8")
+            self.assertIn("secret-not-for-browser", raw)
+            store.delete("moonshot")
+            self.assertIsNone(store.active("research"))
+
+    def test_material_extraction_order(self):
+        from slides import document
+        from smoke import fixture
+
+        out = document(
+            fixture("pptx")["buffer"],
+            "pptx",
+            server.extract_blocks,
+            server.slide_paths,
+            server.paragraphs,
+        )
+        self.assertIn("96%", out["pages"][0]["text"])
+        self.assertEqual(out["render"], "text")
+        self.assertTrue(out["warnings"])
+        self.assertEqual(server.extract_blocks(fixture("docx")["buffer"], "docx")[0]["loc"], "第 2 段")
+
+    def _start_http(self):
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        return f"http://127.0.0.1:{http.server_port}"
+
+    def _post_tts(self, base, body, origin=True):
+        raw = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if origin is True:
+            headers["Origin"] = base
+        elif isinstance(origin, str):
+            headers["Origin"] = origin
+        req = urllib.request.Request(base + "/tts", raw, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as res:
+                return res.status, dict(res.headers.items()), res.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers.items()), exc.read()
+
+    def test_capabilities_includes_tts_and_voices(self):
+        base = self._start_http()
+        with urllib.request.urlopen(base + "/capabilities", timeout=5) as res:
+            caps = json.load(res)
+        self.assertIn("asr", caps)
+        self.assertIn("vision", caps)
+        self.assertTrue(caps["tts"])
+        self.assertEqual(
+            caps["voices"],
+            [
+                {"id": "yunyang", "label": "沉稳男声（云扬）"},
+                {"id": "yunjian", "label": "严肃专家（云健）"},
+                {"id": "xiaoxiao", "label": "清晰女声（晓晓）"},
+            ],
+        )
+        with patch.dict(os.environ, {"TTS_API_KEY": ""}, clear=False), patch.dict(
+            sys.modules, {"edge_tts": None}
+        ):
+            self.assertFalse(server.tts_ready())
+        with patch.dict(os.environ, {"TTS_API_KEY": "sk-tts"}, clear=False), patch.dict(
+            sys.modules, {"edge_tts": None}
+        ):
+            self.assertTrue(server.tts_ready())
+
+    def test_tts_validation_caching_and_error_handling(self):
+        with server.TTS_LOCK:
+            server.TTS_CACHE.clear()
+        self.addCleanup(server.TTS_CACHE.clear)
+
+        calls = []
+        should_fail = False
+
+        class FakeCommunicate:
+            def __init__(self, text, voice="", rate=""):
+                calls.append((text, voice, rate))
+                self.text = text
+                self.voice = voice
+                self.rate = rate
+
+            async def stream(self):
+                if should_fail:
+                    raise RuntimeError("network unreachable")
+                yield {"type": "WordBoundary", "offset": 0}
+                yield {"type": "audio", "data": b"ID3-FAKE-MP3-"}
+                yield {"type": "audio", "data": self.text.encode("utf-8")}
+
+        fake_mod = SimpleNamespace(Communicate=FakeCommunicate)
+        base = self._start_http()
+
+        with patch.dict(os.environ, {"TTS_API_KEY": "", "TTS_URL": ""}, clear=False), patch.dict(
+            sys.modules, {"edge_tts": fake_mod}
+        ):
+            # CSRF Origin protection
+            code, _, _ = self._post_tts(base, {"text": "你好"}, origin=False)
+            self.assertEqual(code, 403)
+            code, _, _ = self._post_tts(base, {"text": "你好"}, origin="http://evil.example")
+            self.assertEqual(code, 403)
+
+            # Input validation rejections
+            for invalid in (
+                {},
+                {"text": ""},
+                {"text": "   \n\t  "},
+                {"text": "\x00\x07\x1b"},
+                {"text": 123},
+                {"text": "字" * 601},
+                {"text": "正常问题", "voice": "invalid_voice"},
+                {"text": "正常问题", "rate": "fast"},
+                {"text": "正常问题", "rate": "+250%"},
+                [],
+            ):
+                code, _, _ = self._post_tts(base, invalid)
+                self.assertEqual(code, 400, f"expected 400 for {invalid!r}")
+            self.assertEqual(len(calls), 0)
+
+            # Control-char stripping, default voice & rate, headers, and LRU cache hit
+            code, headers, body = self._post_tts(base, {"text": "请说明\x00\x07样本量？"})
+            self.assertEqual(code, 200)
+            lower_headers = {k.lower(): v for k, v in headers.items()}
+            self.assertEqual(lower_headers["content-type"], "audio/mpeg")
+            self.assertEqual(int(lower_headers["content-length"]), len(body))
+            self.assertEqual(lower_headers["cache-control"], "private, no-store")
+            self.assertEqual(body, b"ID3-FAKE-MP3-" + "请说明样本量？".encode("utf-8"))
+            self.assertEqual(calls, [("请说明样本量？", "zh-CN-YunyangNeural", "-4%")])
+
+            # Second identical request ("再听一遍") must be served from cache without calling edge_tts
+            code2, _, body2 = self._post_tts(
+                base, {"text": "请说明样本量？", "voice": "yunyang", "rate": "-4%"}
+            )
+            self.assertEqual(code2, 200)
+            self.assertEqual(body2, body)
+            self.assertEqual(len(calls), 1)
+
+            # Alternate voices
+            code3, _, _ = self._post_tts(
+                base, {"text": "请补充对比实验。", "voice": "xiaoxiao", "rate": "+5%"}
+            )
+            self.assertEqual(code3, 200)
+            self.assertEqual(calls[-1], ("请补充对比实验。", "zh-CN-XiaoxiaoNeural", "+5%"))
+
+            # Synthesis failure returns 503 cleanly without crashing server
+            should_fail = True
+            code_err, _, err_body = self._post_tts(base, {"text": "未缓存的新问题"})
+            self.assertEqual(code_err, 503)
+            self.assertEqual(json.loads(err_body.decode("utf-8")), {"error": "语音合成暂不可用"})
+
+            # Cached item still succeeds while upstream is down, and recovery works
+            code_cached, _, _ = self._post_tts(base, {"text": "请说明样本量？"})
+            self.assertEqual(code_cached, 200)
+            should_fail = False
+            code_ok, _, _ = self._post_tts(base, {"text": "恢复后的问题", "voice": "yunjian"})
+            self.assertEqual(code_ok, 200)
+            self.assertEqual(calls[-1], ("恢复后的问题", "zh-CN-YunjianNeural", "-4%"))
+
+            # Bounded LRU cache eviction
+            with server.TTS_LOCK:
+                server.TTS_CACHE.clear()
+            for idx in range(server.TTS_CACHE_MAX + 5):
+                server.synthesize_tts(f"问题编号 {idx}")
+                if idx == 0:
+                    first_key = ("zh-CN-YunyangNeural", "-4%", "问题编号 0")
+            with server.TTS_LOCK:
+                self.assertEqual(len(server.TTS_CACHE), server.TTS_CACHE_MAX)
+                self.assertNotIn(first_key, server.TTS_CACHE)
+
+    def test_tts_openai_compatible_override(self):
+        with server.TTS_LOCK:
+            server.TTS_CACHE.clear()
+        self.addCleanup(server.TTS_CACHE.clear)
+
+        captured = {}
+
+        class FakeOpener:
+            def open(self, req, timeout=30):
+                captured["url"] = req.full_url
+                captured["auth"] = req.get_header("Authorization")
+                captured["body"] = json.loads(req.data.decode("utf-8"))
+                return io.BytesIO(b"OPENAI-MP3-BYTES")
+
+        with patch.dict(
+            os.environ,
+            {
+                "TTS_API_KEY": "sk-custom-tts",
+                "TTS_URL": "https://tts.example.com/v1/audio/speech",
+                "TTS_MODEL": "tts-1-hd",
+            },
+            clear=False,
+        ), patch("server.urllib.request.build_opener", return_value=FakeOpener()):
+            audio = server.synthesize_tts("请解释消融实验。", "zh-CN-YunjianNeural", "-4%", "yunjian", -4)
+        self.assertEqual(audio, b"OPENAI-MP3-BYTES")
+        self.assertEqual(captured["url"], "https://tts.example.com/v1/audio/speech")
+        self.assertEqual(captured["auth"], "Bearer sk-custom-tts")
+        self.assertEqual(captured["body"]["model"], "tts-1-hd")
+        self.assertEqual(captured["body"]["response_format"], "mp3")
+        self.assertEqual(captured["body"]["input"], "请解释消融实验。")
+
+    def test_compatible_api_includes_json_schema_and_analyst_findings_prompt(self):
+        self.assertIn("findings", booth.PROMPTS["analyst"])
+        self.assertIn("summary", booth.PROMPTS["analyst"])
+        self.assertIn("findings", server.prompts["analyst"])
+
+        sent = {}
+
+        def fake_chat(connection, messages, *, json_mode=False, timeout=60):
+            sent.update(connection=connection, messages=messages, json_mode=json_mode)
+            return '```json\n{"summary": "表现稳健", "findings": []}\n```'
+
+        with patch("server.chat_completion", side_effect=fake_chat):
+            result = server.infer(
+                "analyst",
+                {
+                    "material": "项目实测准确率达到 96%，样本总数 1200 条。",
+                    "segments": [],
+                    "connection": {
+                        "kind": "manual",
+                        "url": "http://127.0.0.1:11434/v1/chat/completions",
+                        "model": "qwen2.5",
+                        "key": "local-key",
+                    },
+                },
+            )
+        self.assertEqual(result, {"summary": "表现稳健", "findings": []})
+        self.assertTrue(sent["json_mode"])
+        system_prompt = sent["messages"][0]["content"]
+        expected_suffix = "\n只返回符合以下结构的 JSON：" + json.dumps(
+            server.schemas["analyst"], ensure_ascii=False
+        )
+        self.assertTrue(system_prompt.endswith(expected_suffix))
+        self.assertIn('"findings"', system_prompt)
+
+
+    def test_lan_and_https_same_origin_rules(self):
+        base = self._start_http()
+        port = int(base.rsplit(":", 1)[1])
+        with patch.object(server, "synthesize_tts", return_value=b"ID3-LAN"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            body = json.dumps({"text": "局域网手机提问"}).encode()
+            conn.putrequest("POST", "/tts", skip_host=True)
+            conn.putheader("Host", f"192.168.1.23:{port}")
+            conn.putheader("Origin", f"http://192.168.1.23:{port}")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders()
+            conn.send(body)
+            res = conn.getresponse()
+            self.assertEqual(res.status, 200)
+            self.assertEqual(res.read(), b"ID3-LAN")
+            conn.close()
+
+            bad = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            bad.putrequest("POST", "/tts", skip_host=True)
+            bad.putheader("Host", f"192.168.1.23:{port}")
+            bad.putheader("Origin", "http://evil.example")
+            bad.putheader("Content-Length", str(len(body)))
+            bad.endheaders()
+            bad.send(body)
+            self.assertEqual(bad.getresponse().status, 403)
+            bad.close()
+
+        fake_handler = SimpleNamespace(
+            server=SimpleNamespace(secure=True, server_port=18765),
+            headers={"Host": "192.168.1.50:18765", "Origin": "https://192.168.1.50:18765"},
+        )
+        self.assertTrue(server.same_origin(fake_handler))
+        fake_handler.headers["Origin"] = "http://192.168.1.50:18765"
+        self.assertFalse(server.same_origin(fake_handler))
+        fake_handler.headers["Origin"] = "https://evil.example"
+        self.assertFalse(server.same_origin(fake_handler))
+
+        with urllib.request.urlopen(base + "/capabilities", timeout=5) as res:
+            caps = json.load(res)
+        self.assertEqual(caps["build"], server.SERVER_BUILD)
+        self.assertTrue(server.same_studio(base + "/"))
+        self.assertFalse(server.same_studio(base + "/", expected_build="0" * 16))
+
+    def test_warm_worker_transcribe_and_opencc_cache(self):
+        import wave
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x01\x00" * 3200)
+        fake_rows = [
+            {
+                "at": 0.0,
+                "end": 1.0,
+                "text": "檢索增強",
+                "pieces": [{"at": 0.0, "end": 1.0, "text": "檢索"}],
+            }
+        ]
+        with patch.object(booth, "ready", return_value=True), patch.object(
+            booth.ASR_WORKER, "transcribe_file", return_value=fake_rows
+        ) as worker:
+            rows = booth.transcribe(buf.getvalue())
+            worker.assert_called_once()
+        self.assertEqual(rows[0]["text"], "检索增强")
+        self.assertEqual(rows[0]["raw"], "檢索增強")
+        self.assertEqual(rows[0]["pieces"][0]["text"], "检索")
+        self.assertIs(booth._converter(), booth._converter())
+        with self.assertRaises(StateError):
+            booth.transcribe(b"not-wave")
+
+    def test_tls_certificate_and_qr_info(self):
+        with patch.object(server, "studio", self.db):
+            ctx1 = server.ensure_tls_certificate()
+            self.assertIsInstance(ctx1, server.ssl.SSLContext)
+            cert_file = server.Path(self.db.home) / "tls" / "cert.pem"
+            before = cert_file.stat().st_mtime_ns
+            ctx2 = server.ensure_tls_certificate()
+            self.assertIsInstance(ctx2, server.ssl.SSLContext)
+            self.assertEqual(cert_file.stat().st_mtime_ns, before)
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(http.server_close)
+        with patch.dict(os.environ, {"DAL_MOBILE_PORT": "1"}):
+            info = server.lan_info(http)
+        self.assertIn("<svg", info["qr"])
+        self.assertTrue(info["local_url"].startswith("http://127.0.0.1:"))
+        self.assertFalse(info["lan"])
+
+        # A running LAN HTTPS companion on DAL_MOBILE_PORT is surfaced with its HTTPS QR.
+        tls_http = server.ThreadingHTTPServer(("0.0.0.0", 0), server.Handler)
+        self.addCleanup(tls_http.server_close)
+        tls_http.secure = True
+        with patch.object(server, "studio", self.db):
+            tls_http.socket = server.ensure_tls_certificate().wrap_socket(
+                tls_http.socket, server_side=True
+            )
+        thread = threading.Thread(target=tls_http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(tls_http.shutdown)
+        with patch.dict(os.environ, {"DAL_MOBILE_PORT": str(tls_http.server_port)}):
+            found = server.lan_info(http)
+        self.assertTrue(found["lan"])
+        self.assertEqual(found["scheme"], "https")
+        self.assertTrue(all(u.startswith("https://") for u in found["urls"]))
+        self.assertTrue(found.get("companion"))
+
+
+    def test_device_profile_tiers_and_limits(self):
+        self.addCleanup(setattr, booth, "_DEVICE_PROFILE", booth._DEVICE_PROFILE)
+        expected = {
+            "high": {
+                "ocr_workers": 4,
+                "ocr_max_pages": 40,
+                "vision_interval_ms": 500,
+                "vision_parallel": True,
+                "sync_concurrency": 4,
+            },
+            "standard": {
+                "ocr_workers": 2,
+                "ocr_max_pages": 24,
+                "vision_interval_ms": 950,
+                "vision_parallel": True,
+                "sync_concurrency": 3,
+            },
+            "eco": {
+                "ocr_workers": 1,
+                "ocr_max_pages": 12,
+                "vision_interval_ms": 1900,
+                "vision_parallel": False,
+                "sync_concurrency": 2,
+            },
+        }
+        cases = [
+            (4, 8, True, "high"),
+            (12, 16, False, "high"),
+            (6, 8, False, "standard"),
+            (12, 8, False, "standard"),
+            (4, 4, False, "eco"),
+        ]
+        for cores, ram, gpu, tier in cases:
+            with self.subTest(cores=cores, ram=ram, gpu=gpu), patch.dict(
+                os.environ, {"DAL_PERF_TIER": ""}
+            ), patch.object(booth.os, "cpu_count", return_value=cores), patch.object(
+                booth, "_ram_gb", return_value=ram
+            ), patch.object(booth, "_gpu_available", return_value=gpu):
+                profile = booth.device_profile(force=True)
+                self.assertEqual(profile["tier"], tier)
+                self.assertEqual(profile["limits"], expected[tier])
+        for tier in ("high", "standard", "eco"):
+            with self.subTest(override=tier), patch.dict(
+                os.environ, {"DAL_PERF_TIER": tier}
+            ), patch.object(booth.os, "cpu_count", return_value=4), patch.object(
+                booth, "_ram_gb", return_value=4
+            ), patch.object(booth, "_gpu_available", return_value=False):
+                self.assertEqual(booth.device_profile(force=True)["tier"], tier)
+
+    def test_slides_ocr_runs_only_on_image_sparse_pages_and_marks_ocr(self):
+        import io
+        import zipfile
+        import slides as slide_module
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            z.writestr("ppt/slides/slide1.xml", "sparse")
+            z.writestr("ppt/slides/slide2.xml", "dense")
+        dense = "正常文字页包含足够内容，不需要进行图片文字识别。" * 2
+
+        def export(data, pages):
+            for page in pages:
+                page["image"] = "data:image/png;base64,AA=="
+            return True
+
+        with patch.object(slide_module, "local_export", side_effect=export), patch.object(
+            slide_module.ocr, "available", return_value=True
+        ), patch.object(
+            slide_module.ocr, "extract_text", return_value="实验结果 42%"
+        ) as extract_text, patch.object(
+            booth, "device_profile", return_value={"limits": {"ocr_workers": 1, "ocr_max_pages": 24}}
+        ):
+            result = slide_module.document(
+                buf.getvalue(),
+                "pptx",
+                None,
+                lambda z: ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml"],
+                lambda raw: ["图"] if raw == b"sparse" else [dense],
+            )
+        self.assertEqual(extract_text.call_count, 1)
+        self.assertIn("实验结果 42%", result["pages"][0]["text"])
+        self.assertTrue(result["pages"][0]["ocr"])
+        self.assertNotIn("ocr", result["pages"][1])
+        self.assertIn("第 1 页含图片文字，已由本机 OCR 提取（建议人工核对关键数字）。", result["warnings"])
+
+    def test_capabilities_includes_ocr_and_profile(self):
+        import json
+        from urllib.request import urlopen
+
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{http.server_port}/capabilities", timeout=5) as response:
+                payload = json.load(response)
+            self.assertIn("ocr", payload)
+            self.assertIn("profile", payload)
+            self.assertEqual(payload["ocr"], booth.has_ocr())
+            self.assertIn(payload["profile"]["tier"], ("high", "standard", "eco"))
+        finally:
+            http.shutdown()
+            http.server_close()
+            thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

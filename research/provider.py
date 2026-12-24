@@ -14,6 +14,11 @@ import urllib.request
 from http.client import HTTPException
 from pathlib import Path
 
+from providers import ProviderError, ProviderStore, chat_completion, environment_connection
+
+
+provider_store = ProviderStore()
+
 
 class Stopped(Exception):
     pass
@@ -33,12 +38,23 @@ def environment():
 
 def settings():
     exe = shutil.which("codex.exe" if os.name == "nt" else "codex")
-    kind = os.getenv("RESEARCH_PROVIDER", "codex" if exe else "chat")
+    selected = provider_store.active("research")
+    forced = os.getenv("RESEARCH_PROVIDER", "").strip()
+    kind = forced or (selected or {}).get("id") or ("codex" if exe else "chat")
     if kind == "codex" and exe:
-        return {"provider": "codex", "name": "Codex CLI · 联网搜索", "available": True}
-    if kind == "chat" and os.getenv("LLM_API_KEY"):
-        return {"provider": "chat", "name": "兼容模型 · 公开搜索", "available": True}
-    return {"provider": kind, "name": "未配置研究模型", "available": False}
+        return {"provider": "codex", "name": "Codex CLI · 云端研究与 Watch", "available": True}
+    if kind != "codex":
+        connection = provider_store.active("research")
+        if not connection or connection.get("id") == "codex":
+            connection = environment_connection()
+        if connection and connection.get("id") != "codex":
+            return {
+                "provider": "chat",
+                "name": connection["name"] + " · 云端研究与 Watch",
+                "model": connection["model"],
+                "available": True,
+            }
+    return {"provider": kind, "name": "未配置研究与 Watch 模型", "available": False}
 
 
 def object_schema(**fields):
@@ -98,7 +114,12 @@ class Model:
         return self._codex(prompt, data, schema, web, images)
 
     def _chat(self, instruction, data, schema):
-        # In this mode the application fetches all sources, not the model.
+        # The application performs retrieval; the cloud model plans and analyses.
+        connection = provider_store.active("research")
+        if not connection or connection.get("id") == "codex":
+            connection = environment_connection()
+        if not connection or connection.get("id") == "codex":
+            raise ResearchError("请在“模型与云服务 → 研究与 Watch”中保存一个云端 API。")
         messages = [
             {
                 "role": "system",
@@ -108,21 +129,10 @@ class Model:
             },
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ]
-        body = {
-            "model": os.getenv("LLM_MODEL", "gpt-4o-mini"),
-            "messages": messages,
-            "response_format": {"type": "json_object"},
-        }
-        req = urllib.request.Request(
-            os.getenv("LLM_URL", "https://api.openai.com/v1/chat/completions"),
-            json.dumps(body).encode(),
-            {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["LLM_API_KEY"]},
-        )
         try:
-            with urllib.request.urlopen(req, timeout=90) as response:
-                result = json.load(response)["choices"][0]["message"]["content"]
-        except (OSError, ValueError, KeyError, IndexError, TypeError, HTTPException):
-            raise ResearchError("兼容模型请求失败，请检查地址、模型名称与服务状态。") from None
+            result = chat_completion(connection, messages, json_mode=True, timeout=90)
+        except ProviderError as exc:
+            raise ResearchError(str(exc)) from None
         if self.cancel.is_set():
             raise Stopped()
         return parse_model(result)

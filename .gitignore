@@ -1,5 +1,8 @@
 .deps/
 .media/
+.vision/
+.ocr/
+.recordings/
 .env
 .research/
 *.sqlite*

@@ -17,9 +17,23 @@ function freeTarget(result) {
   }
 }
 
-export function assignAudit() {
-  active = null
+export function assignAudit(saved = null) {
+  active = saved
+    ? { ref: saved.ref, csv: saved.csv, result: audit(saved.csv, saved.target, saved.direction) }
+    : null
   badge()
+}
+export function readAudit() {
+  return active
+    ? {
+        csv: active.csv,
+        ref: active.ref,
+        target: active.result.target,
+        direction: active.result.direction,
+        item: getAuditQuestion(),
+        summary: summaryText(),
+      }
+    : null
 }
 function badge() {
   $('audit-name').textContent = active

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import socket
 import sqlite3
 import threading
 import time
+import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -24,16 +27,46 @@ LIVE = {"running", "checking", "stopping"}
 
 
 class Service:
-    def __init__(self, app, task, database=None):
+    def __init__(self, app, task, database=None, start_scheduler=None):
         self.app = app
         self.task = task
         home = Path(
             os.getenv("RESEARCH_HOME") or Path(os.getenv("LOCALAPPDATA") or Path.home()) / "LocalResearch"
         )
         self.database = Path(database) if database else home / f"{app}.sqlite3"
-        self.workers = {}
+        self.research_workers = {}
+        self.watch_workers = {}
         self.lock = threading.RLock()
         self.initialized = False
+        self.scheduler = None
+        self.scheduler_stop = threading.Event()
+        if start_scheduler is None:
+            import sys
+
+            start_scheduler = "unittest" not in sys.modules
+        if start_scheduler:
+            self.start_scheduler()
+
+    def _active_worker(self, uid):
+        return self.research_workers.get(uid) or self.watch_workers.get(uid)
+
+    @property
+    def workers(self):
+        return {**self.research_workers, **self.watch_workers}
+
+    def start_scheduler(self):
+        if self.scheduler and self.scheduler.is_alive():
+            return
+
+        def run():
+            while not self.scheduler_stop.wait(60):
+                try:
+                    self.check_due_watches()
+                except Exception:
+                    pass
+
+        self.scheduler = threading.Thread(target=run, name=f"{self.app}-watch-scheduler", daemon=True)
+        self.scheduler.start()
 
     def open(self):
         self.database.parent.mkdir(parents=True, exist_ok=True)
@@ -56,7 +89,7 @@ class Service:
 
     def recover(self, row):
         job = json.loads(row[0])
-        if job["state"] in LIVE and job["id"] not in self.workers:
+        if job["state"] in LIVE and not self._active_worker(job["id"]):
             job.update(state="interrupted", message="服务已经重启，上一轮没有完成。可用原材料重试。")
         return job
 
@@ -76,16 +109,24 @@ class Service:
                 )
             ]
             return [
-                {k: j.get(k) for k in ("id", "goal", "state", "created", "counts", "project")}
+                {
+                    k: j.get(k)
+                    for k in ("id", "goal", "state", "created", "counts", "project", "watch_policy")
+                }
                 for j in jobs
             ]
 
     def submit(self, scope, data, recheck=False):
         with self.lock:
-            if self.workers:
+            if not recheck and self.research_workers:
                 raise ResearchError("当前已有研究任务，请等待完成或先停止。")
             if recheck:
-                job = self.get(scope, data.get("id", ""))
+                uid = data.get("id", "")
+                if uid in self.watch_workers:
+                    raise ResearchError("这条观察正在复查，请稍候。")
+                if len(self.watch_workers) >= 2:
+                    raise ResearchError("已有两条观察正在复查，请稍候。")
+                job = self.get(scope, uid)
                 if not job.get("watches"):
                     raise ResearchError("没有可复查的线索。")
                 if time.time() - job.get("checked", 0) < 45:
@@ -100,7 +141,8 @@ class Service:
                     raise ResearchError("请写下 4 到 800 字的研究目标。")
                 if not isinstance(material, str) or not 10 <= len(material.strip()) <= 500000:
                     raise ResearchError("请先导入或填写项目材料（至少 10 字）。")
-                if not settings()["available"]:
+                model_settings = settings()
+                if not model_settings["available"]:
                     raise ResearchError("研究模型未配置。请登录 Codex CLI 或配置兼容接口。")
                 material = material.strip()
                 job = {
@@ -113,7 +155,8 @@ class Service:
                     "created": time.time(),
                     "state": "running",
                     "events": [],
-                    "provider": settings()["provider"],
+                    "provider": model_settings["provider"],
+                    "provider_name": model_settings.get("name", model_settings["provider"]),
                     "stage": 0,
                 }
                 if data.get("parent"):
@@ -126,7 +169,8 @@ class Service:
             worker = threading.Thread(
                 target=self._work, args=(job, material, cancel, recheck), daemon=True
             )
-            self.workers[job["id"]] = (cancel, worker)
+            workers = self.watch_workers if recheck else self.research_workers
+            workers[job["id"]] = (cancel, worker)
             worker.start()
             return {"id": job["id"]}
 
@@ -162,6 +206,8 @@ class Service:
                     event("watch", f"筛出 {len(leads)} 条值得复查的线索。")
                 job["watches"] = watches
                 job["checked"] = time.time()
+                if different:
+                    job.setdefault("watch_policy", {})["unread_changes"] = different
                 event("watch", f"{different} 项有变化，{errors} 项暂不可用。")
             else:
                 task = self.task
@@ -220,7 +266,39 @@ class Service:
                 try:
                     self.save(job)
                 finally:
-                    self.workers.pop(job["id"], None)
+                    self.research_workers.pop(job["id"], None)
+                    self.watch_workers.pop(job["id"], None)
+
+    def check_due_watches(self, now=None):
+        now = time.time() if now is None else now
+        due = []
+        with self.lock, closing(self.open()) as db:
+            rows = db.execute("SELECT body FROM runs").fetchall()
+        for row in rows:
+            job = json.loads(row[0])
+            policy = job.get("watch_policy") or {}
+            if (
+                job.get("state") == "complete"
+                and policy.get("enabled") is True
+                and 0 < policy.get("next_check_at", 0) <= now
+                and job["id"] not in self.watch_workers
+            ):
+                due.append(job)
+        triggered = []
+        for job in due:
+            policy = job["watch_policy"]
+            policy["next_check_at"] = now + policy.get("interval_sec", 21600)
+            self.save(job)
+            try:
+                self.submit(
+                    job["scope"],
+                    {"id": job["id"], "review": bool(policy.get("auto_triage"))},
+                    recheck=True,
+                )
+                triggered.append(job["id"])
+            except ResearchError:
+                continue
+        return triggered
 
     def api(self, action, data):
         scope = str(data.get("scope", "default"))
@@ -236,14 +314,32 @@ class Service:
         job = self.get(scope, uid)
         if action == "get":
             return job
+        if action == "watch_policy":
+            enabled = data.get("enabled", False)
+            auto_triage = data.get("auto_triage", False)
+            if not isinstance(enabled, bool) or not isinstance(auto_triage, bool):
+                raise ResearchError("巡检开关必须是布尔值。")
+            try:
+                interval_sec = int(data.get("interval_sec", 21600))
+            except (TypeError, ValueError) as exc:
+                raise ResearchError("巡检间隔无效。") from exc
+            if not 1800 <= interval_sec <= 86400:
+                raise ResearchError("巡检间隔应在 1800 到 86400 秒之间。")
+            policy = job.get("watch_policy") or {}
+            policy.update(enabled=enabled, interval_sec=interval_sec, auto_triage=auto_triage)
+            policy["next_check_at"] = time.time() + interval_sec if enabled else 0
+            job["watch_policy"] = policy
+            self.save(job)
+            return {"ok": True, "watch_policy": policy}
         if action == "stop":
             with self.lock:
-                if uid in self.workers:
-                    self.workers[uid][0].set()
+                active = self._active_worker(uid)
+                if active:
+                    active[0].set()
             return {"ok": True}
         if action == "forget":
             with self.lock, closing(self.open()) as db:
-                if uid in self.workers:
+                if self._active_worker(uid):
                     raise ResearchError("请先停止研究。")
                 db.execute("DELETE FROM runs WHERE id=? AND scope=?", (uid, scope))
                 db.commit()
@@ -272,10 +368,33 @@ class Service:
             return send((ROOT / action).read_bytes(), content=ASSETS[action])
         host = handler.headers.get("Host", "")
         port = handler.server.server_port
+        origin = handler.headers.get("Origin", "")
+        scheme = "https" if getattr(handler.server, "secure", False) else "http"
+        try:
+            h = urllib.parse.urlsplit("//" + host)
+            o = urllib.parse.urlsplit(origin)
+            h_name = (h.hostname or "").lower().rstrip(".")
+            o_name = (o.hostname or "").lower().rstrip(".")
+            h_port = h.port or (443 if scheme == "https" else 80)
+            o_port = o.port or (443 if o.scheme == "https" else 80)
+            try:
+                ip = ipaddress.ip_address(h_name)
+                local_host = bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+            except ValueError:
+                local_host = h_name in ("localhost", socket.gethostname().lower())
+            valid_origin = (
+                local_host
+                and bool(h_name)
+                and o_name == h_name
+                and o.scheme == scheme
+                and o_port == h_port
+                and h_port == port
+            )
+        except ValueError:
+            valid_origin = False
         if (
             handler.command != "POST"
-            or host not in (f"127.0.0.1:{port}", f"localhost:{port}")
-            or handler.headers.get("Origin") != "http://" + host
+            or not valid_origin
             or handler.headers.get_content_type() != "application/json"
         ):
             return send({"error": "仅限本机同源请求。"}, 403)
