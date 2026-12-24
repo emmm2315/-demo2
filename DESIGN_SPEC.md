@@ -1,14 +1,14 @@
-# 答练 · V3 视觉与前端工程规范（`DESIGN_SPEC.md`）
+# 答练 · V3.1 视觉与前端工程规范（`DESIGN_SPEC.md`）
 
 > **设计定位**：**Clean Practice Workspace（明快、可信、低干扰的语音答辩工作台）**
 > **设计参考**：GitHub Primer（功能色彩令牌分层、1px 边框层级、蓝色焦点环与克制的组件状态）与 Cal.com 开源 UI（浅色卡片、8–14px 圆角、单一蓝色主行动色、清晰的表单与列表节奏）。
-> **落地状态**（2026-12-23）：V3 已全面替换 V2 的“暖纸 + 暗色导播间 + 黑色主按钮”方案。现场汇报与问答同样采用浅色专注模式。`design/v2-design-preview.html` 仅作为历史原型存档，不再代表当前界面。
+> **落地状态**（2026-12-24）：V3.1 将准备区重构为单一主动线的工作台：桌面使用左侧持久导航，首页只保留一个答辩主入口，准备任务改为横向切换。现场汇报与问答继续保持浅色专注模式。`design/v2-design-preview.html` 仅作为历史原型存档，不再代表当前界面。
 
 ---
 
 ## 1. 核心原则
 
-1. **简洁明快、单一直觉主色**：全站（含现场 `.onair` 与复盘）使用明亮浅灰蓝画布 + 白色卡片。主行动按钮统一使用品牌蓝 `--primary: #2563eb`，不再使用黑底按钮或深黑导播间；红色仅用于录制指示与破坏性操作，琥珀色用于需要注意的提示，绿色用于已就绪/已核验状态。
+1. **简洁明快、单一直觉主色**：全站（含现场 `.onair` 与复盘）使用明亮浅灰蓝画布 + 近白色卡片。主行动按钮统一使用靛蓝 `--primary: #3659c7`，不再使用黑底按钮或深黑导播间；红色仅用于录制指示与破坏性操作，琥珀色用于需要注意的提示，绿色用于已就绪/已核验状态。
 2. **令牌分层**：组件只引用功能性令牌（`--surface`、`--ink`、`--ink-secondary`、`--muted`、`--edge`、`--primary` 等），不在业务组件里散落硬编码色值。
 3. **减少装饰噪音**：不使用插画海报、AI 评委肖像、径向霓虹光晕或 CTA 末尾装饰箭头。图标统一使用 `ui.mjs` 中的 24×24 线性 SVG（`stroke-width: 1.85`），新增图标必须先登记到 `paths` 表。
 4. **语音反馈可见**：语音问答必须让用户明确看到“麦克风是否在工作”和“系统听懂了什么”。问答区包含实时麦克风状态胶囊、音量电平条、实时转写卡片与字数统计，文字在回答过程中按句出现，不需要等整场结束。
@@ -19,29 +19,29 @@
 
 ```css
 :root {
-  --paper: #f6f8fc;            /* 页面浅灰蓝画布 */
-  --subtle: #eef2f8;           /* 分段器、次级底色 */
-  --surface: #ffffff;          /* 卡片、顶栏、弹窗 */
-  --hover: #f1f5fb;            /* 悬停底色 */
-  --ink: #101828;              /* 主文字 */
-  --ink-secondary: #344054;    /* 正文次级 */
-  --muted: #667085;            /* 辅助说明 */
-  --edge: #e4e7ec;             /* 卡片细边 */
-  --edge-strong: #d0d5dd;      /* 输入框与次级按钮边框 */
-  --primary: #2563eb;          /* 主行动色 */
-  --primary-hover: #1d4ed8;
-  --primary-soft: #eff6ff;     /* 选中标签、语音面板浅蓝底 */
-  --primary-edge: #bfdbfe;
-  --signal-rec: #dc2626;
-  --signal-amber: #b54708;
-  --signal-amber-bg: #fffaeb;
-  --signal-amber-edge: #fedf89;
-  --signal-emerald: #067647;
-  --signal-emerald-bg: #ecfdf3;
-  --signal-emerald-edge: #abefc6;
+  --paper: #f3f5f9;            /* 页面浅灰蓝画布 */
+  --subtle: #edf0f5;           /* 分段器、次级底色 */
+  --surface: #fcfdff;          /* 卡片、导航、弹窗 */
+  --hover: #f0f3f8;            /* 悬停底色 */
+  --ink: #172033;              /* 主文字 */
+  --ink-secondary: #354158;    /* 正文次级 */
+  --muted: #5d687a;            /* 辅助说明 */
+  --edge: #e0e5ec;             /* 卡片细边 */
+  --edge-strong: #cbd2de;      /* 输入框与次级按钮边框 */
+  --primary: #3659c7;          /* 主行动色 */
+  --primary-hover: #2b49ab;
+  --primary-soft: #edf1fc;     /* 选中标签、语音面板浅蓝底 */
+  --primary-edge: #c7d2f2;
+  --signal-rec: #c93737;
+  --signal-amber: #93500b;
+  --signal-amber-bg: #fff8e8;
+  --signal-amber-edge: #edd59b;
+  --signal-emerald: #0b6b4b;
+  --signal-emerald-bg: #eaf7f0;
+  --signal-emerald-edge: #b6ddca;
   --radius-xs: 6px; --radius-sm: 8px; --radius-md: 10px; --radius-lg: 14px; --radius-xl: 18px;
-  --font-sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', ...;
-  --font-mono: ui-monospace, 'SFMono-Regular', Consolas, ...;
+  --font-sans: 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', ...;
+  --font-mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, ...;
 }
 ```
 
@@ -51,7 +51,7 @@
 
 ## 3. 排版、按钮与组件
 
-- 正文字号 `14px / 1.55`；`h1` 22–28px（字重 750）、`h2` 16.5px、`h3` 14.5px。数字计时、页码、时间戳使用 `--font-mono` 与 `tabular-nums`。
+- 基础正文字号 `16px / 1.6`，密集列表与辅助说明可使用 12–14px；页面 `h1` 26–32px（字重 750）、卡片 `h2` 18px、`h3` 14.5px。数字计时、页码、时间戳使用 `--font-mono` 与 `tabular-nums`。
 - `.primary`：蓝底白字，悬停 `--primary-hover`，禁用浅蓝灰底 `#dbe4f0`（不靠降低整体透明度表达禁用）。`.soft`：白底 `--edge-strong` 边框。`.link` 与 `.icon-only` 无边框透明底。
 - 键盘 `:focus-visible` 使用 `2px` `--blue` 外轮廓 + `2px` 偏移；文本输入获得焦点时叠加 `3px` 浅蓝光晕。
 - 徽章 `.tag` 使用圆角胶囊（999px）；`.tag.ink` 用于版本号；`.tag.emerald` / `.tag.amber` 用于状态。
@@ -61,16 +61,17 @@
 
 ## 4. 各视图结构
 
-### 4.1 全局顶栏与导航
-- 桌面：顶栏三列 `品牌 / 居中带图标标签页 (#navigation) / 右侧操作 (.actions)`。`.actions` 包含评委模型状态按钮（内含 `.status-text` 以支持省略号）、项目切换下拉框、手机连接图标按钮与使用说明图标按钮。
-- 手机（`≤880px`）：顶栏改为**纯不透明白底**（禁止 `backdrop-filter`，否则它会成为 `position: fixed` 后代的包含块，把底部导航吸进顶栏）。`#navigation` 固定在视口底部形成四格底部标签栏（图标 + 短标签，考虑 `env(safe-area-inset-bottom)`），`main` 预留至少 `104px` 底部内边距。`≤620px` 时模型状态与项目下拉框放到顶栏第二行，不互相挤压。
+### 4.1 全局工作台导航
+- 桌面（`>880px`）：`#shell` 为侧栏 + 主内容双列网格。左侧栏包含品牌、纵向带图标标签页 `#navigation`，底部 `.actions` 集中放置评委模型、项目切换、手机连接与帮助。复盘页保持“答辩记录”的当前导航状态。
+- 手机（`≤880px`）：侧栏改为顶部项目栏，使用**不透明近白底**（禁止 `backdrop-filter`，避免影响固定定位）。`#navigation` 固定在视口底部形成四格底部标签栏（图标 + 短标签，考虑 `env(safe-area-inset-bottom)`），`main` 预留至少 `104px` 底部内边距。`≤620px` 时模型状态与项目下拉框放到顶栏第二行，不互相挤压。
 
 ### 4.2 新建项目、首页与分步准备
 - 新建项目：左右双栏卡片 `.first`，左侧上传/粘贴分段器与虚线拖拽框，右侧四步演练说明与本地隐私说明。
-- 首页：左侧主讲材料预览 `.active-file`，右侧演练流程卡 `.next-steps`（四步路线 + 开始设备检查 + 用手机练）与最近记录 `.last-record`。
-- 分步准备：桌面左侧粘性步骤导航，手机四等分网格 `.prep-nav`（四个标签在 320px 也完整显示、无需横向滚动）；问答练习的筛选分段器与工具簇收在 `.qa-toolbar`，题目为双列卡片 `.bank-question`，手机单列。
+- 首页：顶部 `.practice-launch` 是唯一主行动区，集中展示下一场的汇报/问答时长、材料版本、评委模型与四阶段路径。下方依次为主讲材料 `.active-file`、可直达四个子任务的准备清单 `.prep-checklist` 和最近记录 `.home-records`。手机端主行动先于材料大图出现。
+- 分步准备：全端使用四等分横向任务栏 `.prep-nav`（图标 + 标签，320px 无需横向滚动），避免与全局侧栏形成双重侧导航；问答练习的筛选分段器与工具簇收在 `.qa-toolbar`，题目为双列卡片 `.bank-question`，手机单列。
 
 ### 4.3 设备检查（`.lobby-v3`）
+- 标题下使用 `.lobby-flow` 明确“设置演练 → 检测设备 → 授权并开始”的操作顺序；正式录制仍必须由用户主动确认。
 - 左栏采集预览卡：视频框（16:10 深底）、电平条、设备说明、采集模式选择、`#test-device`、设备下拉选择、迷你材料缩略图（标题最多两行）。
 - 右栏设置卡：汇报/问答时长、同场人数、评委模型、播报与音色、本机语音转文字（未安装时提供 `#install-asr-btn` 一键安装与进度轮询）、知情同意、主按钮 `#begin-take`。
 - 手机端：底部固定 `.lobby-mobile-bar`（状态摘要 + `#begin-take-mobile`），避免用户必须滚到表单底部才能开始。

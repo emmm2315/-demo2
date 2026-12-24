@@ -11,7 +11,7 @@ import {
   norm,
   similar,
 } from './logic.mjs'
-import { syncTake } from './live.mjs'
+import { syncTake, pendingSync } from './live.mjs'
 import { viewOrigin, nextClip, sourceTag } from './watch-ui.mjs'
 
 let open = null
@@ -123,8 +123,10 @@ export async function report({
     current = 0,
     anchor = 0,
     index = 0,
-    working = false,
-    notice = '',
+    screeningBusy = false,
+    analyzingBusy = false,
+    screenNotice = '',
+    analysisNotice = '',
     playEnd = null,
     selection = 0,
     holdUntil = 0,
@@ -175,6 +177,17 @@ export async function report({
     await update()
     return connected()
   }
+  // Field-level merge: re-read the stored record before writing so concurrent
+  // lanes (visual / analysis / correction) never overwrite each other's fields.
+  async function patchSession(mutator) {
+    const latest = await get('sessions', s.id)
+    if (!connected() || !latest) return false
+    mutator(latest)
+    await put('sessions', latest)
+    Object.assign(s, latest)
+    await update()
+    return connected()
+  }
   function player(id, source, session) {
     if (!source)
       return `<div class="no-media">${session?.settings?.mode === 'text' ? '本场为文字练习，没有录制音视频。' : '没有可用录像。'}</div>`
@@ -189,6 +202,16 @@ export async function report({
       ? `<div class="notice">本场存在录制缺口。${s.gaps.map((x) => clock(x.from) + ' ' + esc(x.reason)).join('，')} ${s.missing?.length ? '缺少分片 ' + s.missing.join('、') : ''}。缺失区间不计入表现。</div>`
       : ''
     const qa = s.segments.filter((c) => c.kind === 'qa')
+    const lanePill = (label, busy, done, local) =>
+      `<span class="lane-pill${busy ? ' busy' : done ? ' done' : ''}">${busy ? '<span class="busy-spinner"></span>' : ''}${label} · ${busy ? '进行中' : done ? '已完成' : local ? '本地模式' : '待开始'}</span>`
+    const screenLane = lanePill(
+      '端侧姿态检查',
+      screeningBusy,
+      !!s.visual,
+      s.settings.mode !== 'video' || !s.settings.vision,
+    )
+    const analysisLane = lanePill('云端分析师', analyzingBusy, !!s.analysis, !connection || !s.synced)
+    const dualStatus = `<div class="dual-status">${screenLane}${analysisLane}</div>`
     main.innerHTML = `<div class="line between wrap review-heading"><div>
    ${btn('all-takes', icon('left') + '答辩记录', 'link')}
    <h1>${s.target ? '重练复盘' : '答辩复盘'}</h1>
@@ -198,8 +221,9 @@ export async function report({
    ${!s.synced ? `<div class="notice" id="sync-notice">本地留存，尚未完成同步。${btn('sync', '重试同步', 'link')}</div>` : ''}
    ${s.asrIncomplete ? '<div class="notice">部分转写没有完成，可回听原片后手动校对。</div>' : ''}
    <article class="judgment"><div class="line between wrap"><span class="kicker">${s.analysis ? 'AI 分析师' : '本地复盘'} · ${qa.length} 轮问答</span>
-    <span class="line">${working ? '<span class="busy-spinner"></span>' : ''}<small id="analysis-state" role="status">${esc(notice)}</small>
-     ${!working && connection && s.synced ? btn('analyze', '分析师复核', 'link') : ''}</span></div>
+    ${dualStatus}
+    <span class="line">${analyzingBusy ? '<span class="busy-spinner"></span>' : ''}<small id="analysis-state" role="status">${esc(analysisNotice)}</small>
+     ${!analyzingBusy && connection && s.synced ? btn('analyze', '分析师复核', 'link') : ''}</span></div>
     <h2>${esc(issueText(s, findings, m))}</h2>
     <div class="problems">${findings
       .map((f, i) =>
@@ -269,6 +293,15 @@ export async function report({
   }
   function details(m) {
     const screen = s.visual
+    const visualLabels = {
+      tilt: '头部持续歪斜，回看是否长时间歪头',
+      away: '持续侧头偏离镜头，回看是否长时间看别处',
+      down: '头部持续偏低，回看是否长时间低头读稿',
+      lean: '身体或肩线持续倾斜，回看坐姿与镜头位置',
+      hand_face: '手部持续靠近面部，回看是否撑脸、捂脸或遮挡',
+      framing: '人体关键点不完整，回看是否坐得过近、过远或出画',
+      unclear: '未稳定检测到人物，可能出画、遮挡或光线不足',
+    }
     const visual =
       mode === 'text'
         ? '文字练习未采集画面，因此不包含画面分析。'
@@ -278,7 +311,7 @@ export async function report({
           ? '录像不完整，跳过画面判断。'
           : screen?.skipped ||
             (screen?.samples
-              ? `本机检查 ${screen.samples} 个画面，覆盖至 ${clock(screen.to)}。只定位疑似片段，不判断情绪或身份。`
+              ? `本机检查 ${screen.samples} 个画面，覆盖至 ${clock(screen.to)}。${screen.pose ? '结合人脸与 33 点人体姿态，' : ''}只定位疑似片段，不判断情绪、身份或自信度。`
               : s.settings.vision
                 ? '画面检查尚未完成。'
                 : '本场未启用画面检查。')
@@ -325,8 +358,9 @@ export async function report({
           : ''
       }
       <h3>画面与覆盖范围</h3><p>${esc(visual)}</p>
-      ${(screen?.ranges || []).map((x) => btn('seek', clock(x.from) + '–' + clock(x.to) + '　' + (x.kind === 'tilt' ? '头部倾角较大，请核对是否低头' : '未稳定检测到正脸，可能出画或遮挡'), 'cue', x.from)).join('')}
-      <details><summary>统计口径与限制</summary><p>${mode === 'text' ? '文字模式只统计实际用时、翻页、成员交接与手动输入。由于未采集语音，不计算发言语速、口头语或静音区间；内容重合度仅供回查，仍需结合原文判断。' : '按本机音量采样估计发言区间，排除评委播报。转写字数除以有效发言分钟数，包含手动校对。翻页、交接、标记演示和较长静音分别呈现。语音录制缺失时不估算语速。画面以约一秒一次取样，连续五秒以上才列为待核对，不推断心理状态。'}</p></details>
+      ${(screen?.ranges || []).map((x) => btn('seek', clock(x.from) + '–' + clock(x.to) + '　' + (visualLabels[x.kind] || '画面需要人工回看'), 'cue', x.from)).join('')}
+      ${screen?.pose && screen.ranges?.length === 0 ? '<p class="vision-clear">未发现持续五秒以上的目标姿态片段。这不等于表现评价，短暂动作仍需结合完整录像判断。</p>' : ''}
+      <details><summary>统计口径与限制</summary><p>${mode === 'text' ? '文字模式只统计实际用时、翻页、成员交接与手动输入。由于未采集语音，不计算发言语速、口头语或静音区间；内容重合度仅供回查，仍需结合原文判断。' : '按本机音量采样估计发言区间，排除评委播报。转写字数除以有效发言分钟数，包含手动校对。翻页、交接、标记演示和较长静音分别呈现。语音录制缺失时不估算语速。画面以约一秒一次取样，人脸与人体姿态均在本机处理，连续五秒以上才列为待核对。二维关键点会受遮挡、机位和演示动作影响，不推断心理状态，不用于评分。'}</p></details>
       <details><summary>完整问答与原始记录</summary>${s.segments.map((c) => `<div class="log-row"><b>${clock(c.from)} · ${esc(c.title)}</b><p>${esc(c.text || (mode === 'text' ? '暂无文字记录' : '暂无转写'))}</p>${c.before ? `<small>校对前　${esc(c.before)}</small>` : ''}</div>`).join('')}</details>
     </article>`
   }
@@ -484,27 +518,43 @@ export async function report({
         detail()
       }
   }
-  async function analyze() {
-    if (!s.confirmed || working || !connected()) return
-    working = true
+  async function runScreen() {
+    if (screeningBusy) return
+    if (!(s.settings.vision && s.settings.mode === 'video' && !s.visual && !s.partial)) return
+    screeningBusy = true
+    screenNotice = '正在本机检查画面…'
+    if (connected()) draw()
     try {
-      if (!s.synced) {
-        notice = '已保留本地复盘，等待同步。'
-        return
-      }
-      if (s.settings.vision && s.settings.mode === 'video' && !s.visual && !s.partial) {
-        notice = '正在本机检查画面…'
-        draw()
-        try {
-          s.visual = await studio(s, 'screen', {})
-        } catch {
-          s.visual = { skipped: '本机未能判断画面，未评价镜头表现。' }
-        }
-        if (!(await persist())) return
-      }
-      if (connection && s.segments.some((c) => c.text)) {
-        notice = 'AI 分析师正在核实本场记录…'
-        draw()
+      const visual = await studio(s, 'screen', {})
+      await patchSession((latest) => {
+        latest.visual = visual
+      })
+      screenNotice = '画面检查完成。'
+    } catch {
+      await patchSession((latest) => {
+        latest.visual = { skipped: '本机未能判断画面，未评价镜头表现。' }
+      })
+      screenNotice = '画面检查不可用，未评价镜头表现。'
+    } finally {
+      screeningBusy = false
+      if (connected()) draw()
+    }
+  }
+  async function runReport() {
+    if (analyzingBusy) return
+    if (!(connection && s.segments.some((c) => c.text))) {
+      analysisNotice = connection ? '转写不足，未向分析师发送材料。' : '本地分析已完成。'
+      if (connected()) draw()
+      return
+    }
+    analyzingBusy = true
+    try {
+      for (;;) {
+        analysisNotice = 'AI 分析师正在核实本场记录…'
+        if (connected()) draw()
+        // Correction may land while the request is in flight; remember the
+        // revision we sent so a stale reply can be discarded and re-run.
+        const reqRev = s.revision
         const m = metrics()
         // Segments corrected since the last full analysis (older records kept a single dirtyId).
         const dirty = [...new Set([...(s.dirty || []), ...(s.dirtyId ? [s.dirtyId] : [])])]
@@ -527,7 +577,6 @@ export async function report({
           material: materialText(docs).slice(0, 16000),
           segments,
           revision: s.revision,
-          visual: s.visual,
           connection,
           metrics: {
             talk: m.total,
@@ -537,31 +586,44 @@ export async function report({
             partial: s.partial,
           },
         })
+        if (!connected()) return
+        if (reqRev !== s.revision) continue
         const matches = (result.findings || []).filter(
           (f) =>
             f.quote?.length >= 5 &&
             segments.some((c) => c.id === f.segment && norm(c.text).includes(norm(f.quote))),
         )
         // A partial pass only patches findings; without a prior full report everything is rebuilt.
-        if (dirty.length && s.analysis) {
-          s.analysis.findings = [
-            ...s.analysis.findings.filter((f) => !segments.some((x) => x.id === f.segment)),
-            ...matches,
-          ]
-        } else s.analysis = { summary: result.summary, findings: matches }
-        s.dirty = []
-        delete s.dirtyId
-        notice = matches.length
+        await patchSession((latest) => {
+          if (dirty.length && latest.analysis) {
+            latest.analysis.findings = [
+              ...latest.analysis.findings.filter((f) => !segments.some((x) => x.id === f.segment)),
+              ...matches,
+            ]
+          } else latest.analysis = { summary: result.summary, findings: matches }
+          latest.dirty = []
+          delete latest.dirtyId
+        })
+        analysisNotice = matches.length
           ? '已核对 ' + matches.length + ' 处引文。'
           : '分析师未返回可核对的发现，保留本地线索。'
-        await persist()
-      } else notice = connection ? '转写不足，未向分析师发送材料。' : '本地分析已完成。'
+        return
+      }
     } catch (err) {
-      notice = '分析未完成，保留本地结果。' + err.message
+      analysisNotice = '分析未完成，保留本地结果。' + err.message
     } finally {
-      working = false
+      analyzingBusy = false
       if (connected()) draw()
     }
+  }
+  async function analyze() {
+    if (!s.confirmed || !connected()) return
+    if (!s.synced) {
+      analysisNotice = '已保留本地复盘，等待同步。'
+      draw()
+      return
+    }
+    await Promise.allSettled([runScreen(), runReport()])
   }
   function editSection() {
     const c = activeSection(),
@@ -744,7 +806,6 @@ export async function report({
       }
     },
     correct: () => {
-      if (working) return toast('正在分析，请稍后校对。')
       const t = selected()
       const people = [
         '成员未确认',
@@ -767,25 +828,29 @@ export async function report({
           )
           .join('')}`,
         async (a) => {
-          t.before ??= t.text
-          s.originalCues ??= structuredClone(s.cues)
-          s.cues = s.cues.filter((x) => x.segment !== t.id)
-          existing.forEach((c, i) => {
-            if (a['word' + i].trim())
-              s.cues.push({ ...c, text: a['word' + i].trim(), who: a['who' + i], source: 'edited' })
+          const word = existing.map((_, i) => a['word' + i].trim())
+          const who = existing.map((_, i) => a['who' + i])
+          await patchSession((latest) => {
+            const seg = latest.segments.find((x) => x.id === t.id)
+            seg.before ??= seg.text
+            latest.originalCues ??= structuredClone(latest.cues)
+            latest.cues = latest.cues.filter((x) => x.segment !== t.id)
+            existing.forEach((c, i) => {
+              if (word[i]) latest.cues.push({ ...c, text: word[i], who: who[i], source: 'edited' })
+            })
+            latest.cues.sort((x, y) => x.at - y.at)
+            seg.text = segmentText(latest, seg.id)
+            seg.skipped = false
+            seg.unanswered = !seg.text && seg.kind === 'qa'
+            latest.segments.forEach((x, i) => {
+              if (x.kind === 'qa' && x.main === seg.main)
+                x.judgment = evaluateAnswer(x, latest.segments.slice(0, i))
+            })
+            latest.revision = (latest.revision || 0) + 1
+            latest.dirty = [...new Set([...(latest.dirty || []), ...(latest.dirtyId ? [latest.dirtyId] : []), seg.id])]
+            delete latest.dirtyId
+            latest.corrected = true
           })
-          s.cues.sort((a, b) => a.at - b.at)
-          t.text = segmentText(s, t.id)
-          t.skipped = false
-          t.unanswered = !t.text && t.kind === 'qa'
-          s.segments.forEach((x, i) => {
-            if (x.kind === 'qa' && x.main === t.main) x.judgment = evaluateAnswer(x, s.segments.slice(0, i))
-          })
-          s.revision++
-          s.dirty = [...new Set([...(s.dirty || []), ...(s.dirtyId ? [s.dirtyId] : []), t.id])]
-          delete s.dirtyId
-          s.corrected = true
-          await persist()
           draw()
           if (connection && s.synced) analyze()
         },
@@ -794,7 +859,7 @@ export async function report({
     },
     sync: async () => {
       await syncTake(s)
-      notice = s.synced ? '已完成同步。' : '暂时无法连接本机服务。'
+      analysisNotice = s.synced ? '已完成同步。' : '暂时无法连接本机服务。'
       draw()
     },
     analyze,
@@ -813,6 +878,19 @@ export async function report({
       ),
   })
   draw()
+  if (!s.synced) {
+    const pending = pendingSync(s.id)
+    if (pending) {
+      ;(async () => {
+        await pending.catch(() => {})
+        if (!connected()) return
+        const latest = await get('sessions', s.id)
+        if (latest) Object.assign(s, latest)
+        draw()
+        if (auto && s.synced) analyze()
+      })()
+    }
+  }
   if (auto) analyze()
   if (focusId) {
     const n = clips().findIndex((c) => c.ids.includes(focusId))

@@ -66,6 +66,7 @@ let project = null,
   entryMode = 'file'
 let chosen = '',
   settingsConnection = null,
+  modelConfig = { saved: [], presets: [], active: {} },
   capabilities = { asr: false, vision: false },
   updating = false
 let pickerHandler = null,
@@ -74,8 +75,17 @@ let pickerHandler = null,
   currentMaterial = null
 const current = () => version(project)
 const bank = () => materialBank(project, docs, current())
-const connectionName = () =>
-  !settingsConnection ? '本地规则' : settingsConnection.kind === 'codex' ? 'Codex' : '兼容 API'
+function savedProvider(id) {
+  return (modelConfig.saved || []).find((item) => item.id === id)
+}
+function connectionName() {
+  if (!settingsConnection) return '本地规则'
+  if (settingsConnection.kind === 'codex') return 'Codex'
+  if (settingsConnection.kind === 'saved')
+    return savedProvider(settingsConnection.provider)?.name || '云端 API'
+  if (settingsConnection.kind === 'configured') return modelConfig.environment?.name || '环境 API'
+  return settingsConnection.model || '兼容 API'
+}
 const projectKey = 'dal-current-project'
 const nav = [
   ['home', '项目首页'],
@@ -93,9 +103,9 @@ const navBtns = () =>
       btn(
         'nav',
         `<span class="nav-ico">${icon(navIcons[id] || 'home')}</span><span class="nav-text">${label}</span>`,
-        tab === id ? 'tab selected' : 'tab',
+        tab === id || (tab === 'review' && id === 'records') ? 'tab selected' : 'tab',
         id,
-        tab === id ? 'aria-current="page"' : '',
+        tab === id || (tab === 'review' && id === 'records') ? 'aria-current="page"' : '',
       ),
     )
     .join('')
@@ -113,7 +123,6 @@ async function save() {
 async function loadProject(id) {
   const p = await get('projects', id)
   if (!p) throw Error('找不到这个项目。')
-  if (project?.id !== id) settingsConnection = null
   project = p
   localStorage.setItem(projectKey, id)
   docs = await docsFor(current())
@@ -126,6 +135,9 @@ async function loadProject(id) {
 }
 async function init() {
   try {
+    const configTask = fetch('/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
     projects = (await list('projects')).sort((a, b) => b.updated - a.updated)
     fetch('/capabilities')
       .then((r) => (r.ok ? r.json() : null))
@@ -137,6 +149,25 @@ async function init() {
       .catch(() => {})
     if (projects.length)
       await loadProject(projects.find((p) => p.id === localStorage.getItem(projectKey))?.id || projects[0].id)
+    const cfg = await configTask
+    if (cfg) {
+      modelConfig = cfg
+      if (!settingsConnection) {
+        const training = cfg.active?.training
+        settingsConnection =
+          training === 'codex'
+            ? { kind: 'codex' }
+            : training === 'environment'
+              ? { kind: 'configured' }
+              : training && (cfg.saved || []).some((item) => item.id === training)
+                ? { kind: 'saved', provider: training }
+                : null
+      }
+      if (!inSession() && project) {
+        header()
+        if (tab === 'home') home()
+      }
+    }
     render()
     refreshStorage()
     window.addEventListener('online', refreshStorage)
@@ -146,8 +177,11 @@ async function init() {
 }
 async function refreshStorage() {
   await flushDeletes()
-  for (const s of await list('sessions')) {
-    if (s.confirmed && !s.synced) {
+  const pending = (await list('sessions')).filter((s) => s.confirmed && !s.synced)
+  let cursor = 0
+  async function worker() {
+    while (cursor < pending.length) {
+      const s = pending[cursor++]
       try {
         await syncTake(s)
         const active = sessions.find((x) => x.id === s.id)
@@ -163,6 +197,7 @@ async function refreshStorage() {
       } catch {}
     }
   }
+  await Promise.all([worker(), worker()])
 }
 async function backHome() {
   await loadProject(project.id)
@@ -176,7 +211,7 @@ function go(which, part) {
 function header() {
   $('navigation').innerHTML = project ? navBtns() : ''
   $('account').innerHTML = project
-    ? `<button type="button" class="status-button" data-op="model" title="配置评委模型"><span class="status-text">评委 · ${connectionName()}</span></button>
+    ? `<button type="button" class="status-button" data-op="model" title="配置评委、研究与 Watch 模型"><span class="status-text">模型与云服务 · ${connectionName()}</span></button>
    <select id="project-picker" aria-label="切换项目">${projects.map((p) => opt(p.id, p.title, project.id)).join('')}<option value="__new">＋ 新建项目</option></select>
    ${ib('mobile-link', '手机连接与扫码', 'phone')}${ib('help', '使用说明', 'help')}`
     : `${btn('mobile-link', icon('phone') + '手机端', 'soft')}${btn('help', '使用说明', 'soft')}`
@@ -212,8 +247,8 @@ function newProject() {
  <div class="new-project">
  <div class="new-head">
  ${project ? btn('nav', icon('back') + '返回项目', 'link', 'home') : '<span class="step-badge">本地优先 · 语音陪练工作台</span>'}
- <h1>${project ? '新建答辩项目' : '从材料开始，练一场真正的答辩'}</h1>
- <p>上传 PPT 或项目文档，系统会整理评委问题；随后进行限时汇报、语音问答与逐句复盘。</p></div>
+ <h1>${project ? '新建答辩项目' : '把项目材料，变成一场真实演练'}</h1>
+ <p>上传 PPT 或项目文档。答练会保留原文依据，串起限时汇报、评委追问与逐句复盘。</p></div>
  <div class="switch" role="tablist" aria-label="材料输入方式">${btn('entry', icon('upload') + '上传文件', entryMode === 'file' ? 'selected' : '', 'file')}${btn('entry', icon('edit') + '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text')}</div>
  ${
    entryMode === 'file'
@@ -229,7 +264,7 @@ function newProject() {
    .map((x) => opt(x, x))
    .join('')}</select></label></div>
  <div role="status" id="import-status" aria-live="polite"></div>
- <div class="create-row"><small class="under" id="create-hint"></small><button class="primary wide" data-op="create" id="create">创建项目</button></div></div>
+ <div class="create-row"><small class="under" id="create-hint"></small><button class="primary wide" data-op="create" id="create">创建并进入工作台</button></div></div>
  <aside class="studio-brief"><div>
   <h2>四步完成一次高质量演练</h2>
   <ol class="spec-list">${[
@@ -400,48 +435,151 @@ function pickDeck(resume, setup) {
   )
 }
 
-async function modelModal(after) {
+async function providerApi(action, body = {}) {
+  const res = await fetch('/providers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...body }),
+  })
+  const data = await res.json()
+  if (!res.ok) throw Error(data.error || '模型服务配置失败。')
+  return data
+}
+
+async function modelModal(after, purpose = 'training') {
   const p = project.id
-  modal('训练模型', '<p>正在检测本机可用的接入方式…</p>')
+  modal('模型与云服务', '<p>正在读取本机模型配置…</p>', null, '', 'wide-modal model-modal')
   let config = {}
   try {
     config = await (await fetch('/config', { signal: AbortSignal.timeout(7000) })).json()
-  } catch {}
-  if (!$('panel').open || p !== project.id || !$('dialog-form')?.textContent.includes('正在检测')) return
-  const choices = [['local', '本地规则', '无需联网即可开始，不调用外部模型。']]
-  if (config.codex === 'ready') choices.push(['codex', '本机 Codex', '使用已登录的账号额度。'])
-  if (config.configured) choices.push(['configured', config.configured.model, config.configured.host])
-  choices.push(['manual', '兼容 API', '密钥只在当前页面内使用。'])
-  const defaultMode = choices.some(([k]) => k === settingsConnection?.kind)
-    ? settingsConnection.kind
-    : 'local'
+    if (!config.saved || !config.presets) throw Error('配置服务尚未更新，请重启本机服务。')
+  } catch (err) {
+    if ($('panel').open) document.querySelector('#panel .dialog-inner').innerHTML = `<p>${esc(err.message || '无法读取模型配置。')}</p>`
+    return
+  }
+  if (!$('panel').open || p !== project.id || !$('dialog-form')?.textContent.includes('正在读取')) return
+  modelConfig = config
+  const research = purpose === 'research'
+  const active = config.active?.[purpose]
+  const choices = research ? [] : [['local', '本地规则', '无需联网，不调用外部模型；适合先跑通流程。']]
+  if (config.codex === 'ready')
+    choices.push(['codex', '本机 Codex', research ? '云端模型理解目标并联网检索，本地服务执行 Watch。' : '使用本机已登录的 Codex 账号额度。'])
+  if (config.environment)
+    choices.push(['configured', config.environment.name + ' · ' + config.environment.model, config.environment.host + ' · 来自启动环境变量'])
+  for (const row of config.saved)
+    choices.push(['saved:' + row.id, row.name + ' · ' + row.model, row.host + ' · 密钥已保存在本机'])
+  choices.push(['manual', research ? '接入云端 API' : '接入 / 管理 API', 'Kimi、DeepSeek、通义、智谱、豆包、OpenAI 与兼容服务'])
+  let defaultMode = research
+    ? active === 'codex'
+      ? 'codex'
+      : active === 'environment'
+        ? 'configured'
+        : savedProvider(active)
+          ? 'saved:' + active
+          : config.codex === 'ready'
+            ? 'codex'
+            : 'manual'
+    : settingsConnection?.kind === 'saved'
+      ? 'saved:' + settingsConnection.provider
+      : settingsConnection?.kind || (active === 'codex' ? 'codex' : savedProvider(active) ? 'saved:' + active : active === 'environment' ? 'configured' : 'local')
+  if (!choices.some(([key]) => key === defaultMode)) defaultMode = research ? 'manual' : 'local'
+  const activeRow = savedProvider(active)
+  const currentLabel = active === 'codex' ? '本机 Codex' : activeRow ? activeRow.name + ' · ' + activeRow.model : active === 'environment' ? '启动环境配置' : '尚未指定'
   modal(
-    '选择答辩模型',
-    `<p>首次使用时可以先用本地规则。之后可在项目页更换。</p>
- ${choices.map(([k, label, note]) => `<label class="provider"><input type="radio" name="mode" value="${k}" ${defaultMode === k ? 'checked' : ''}><span><b>${esc(label)}</b><small>${esc(note)}</small></span></label>`).join('')}
- <div id="manual-settings" hidden><label>接口地址<input name="url" type="url" placeholder="https://…/v1/chat/completions"></label>
-  <label>模型名<input name="model"></label><label>API Key<input type="password" name="key" autocomplete="off"></label></div>
- <small>选择外部模型后，出题、问答和分析会发送材料前 16000 字、必要引文、转写和统计。不发送录制文件。自主研究另行确认。</small>`,
+    '模型与云服务',
+    `<div class="model-purpose" role="tablist" aria-label="配置用途">
+      <button type="button" data-purpose="training" class="${research ? '' : 'selected'}" aria-selected="${!research}">答辩评委<small>出题、追问与复盘</small></button>
+      <button type="button" data-purpose="research" class="${research ? 'selected' : ''}" aria-selected="${research}">研究与 Watch<small>云端理解目标、检索与观察</small></button>
+    </div>
+    <div class="model-strategy"><span>${research ? '当前研究服务' : '当前评委服务'}</span><b>${esc(currentLabel)}</b><small>${research ? 'Watch 是后台任务，需使用 Codex 或已保存的 API；公开检索由本机服务执行。' : '建议：现场评委重视稳定追问；研究与 Watch 可选速度更快的模型，避免不必要的高配消耗。'}</small></div>
+    <div class="provider-list">${choices.map(([key, label, note]) => `<label class="provider"><input type="radio" name="mode" value="${key}" ${defaultMode === key ? 'checked' : ''}><span><b>${esc(label)}</b><small>${esc(note)}</small></span></label>`).join('')}</div>
+    <details class="api-manager" ${defaultMode === 'manual' ? 'open' : ''}><summary>API 接入、测试与密钥管理</summary>
+      <div class="api-grid">
+        <label>服务商<select name="preset" id="provider-preset">${config.presets.map((row) => opt(row.id, row.name, 'moonshot')).join('')}</select></label>
+        <label>模型名称<input name="model" id="provider-model" list="provider-models" placeholder="选择服务商后自动填写"><datalist id="provider-models"></datalist></label>
+        <label class="api-url">完整接口地址<input name="url" id="provider-url" type="url" placeholder="https://…/v1/chat/completions"></label>
+        <label class="api-url">API Key<input name="key" id="provider-key" type="password" autocomplete="off" placeholder="只发往本机 Python 服务"></label>
+      </div>
+      <div class="provider-actions"><button type="button" class="soft" id="test-provider">测试连接</button><button type="button" class="link danger-link" id="delete-provider" hidden>删除已保存配置</button><small id="provider-test" role="status">测试只发送“连接正常”，不会发送项目材料。</small></div>
+      ${research ? '<small>研究与 Watch 在后台运行，API 配置会保存到本机用户目录；不会写入项目或浏览器数据库。</small>' : '<label class="tick remember-key"><input type="checkbox" id="remember-key" checked><span>保存到这台电脑<small>保存后也可用于 Watch；取消则密钥仅在当前页面使用</small></span></label>'}
+    </details>
+    <div class="model-privacy">${research ? '启动研究后才会发送目标、材料摘录和公开证据。Watch 复查默认不调用模型，只有勾选“变化筛选”才追加调用。' : '选择外部模型后，会发送材料前 16000 字、必要引文、转写和统计；不发送录音录像。'}密钥只保存于本机用户目录，配置文件不进入仓库，也不会在接口响应中返回。</div>`,
     async (a) => {
-      if (a.mode === 'manual' && (!a.url || !a.model?.trim() || !a.key?.trim()))
-        throw Error('请填完兼容接口信息。')
-      settingsConnection =
-        a.mode === 'local'
-          ? null
-          : a.mode === 'manual'
-            ? { kind: a.mode, url: a.url, model: a.model, key: a.key }
-            : { kind: a.mode }
+      let selected = a.mode
+      if (selected === 'manual') {
+        const payload = {
+          preset: a.preset,
+          url: a.url,
+          model: a.model,
+          key: a.key,
+          use_training: !research && $('remember-key')?.checked,
+          use_research: research,
+        }
+        if (research || $('remember-key')?.checked) {
+          const result = await providerApi('save', payload)
+          modelConfig = { ...modelConfig, ...result }
+          selected = 'saved:' + result.provider.id
+        } else {
+          if (!a.url || !a.model?.trim() || !a.key?.trim()) throw Error('请填完接口地址、模型和 API Key。')
+          settingsConnection = { kind: 'manual', url: a.url, model: a.model.trim(), key: a.key }
+        }
+      }
+      if (selected !== 'manual') {
+        const id = selected.startsWith('saved:') ? selected.slice(6) : selected === 'configured' ? 'environment' : selected
+        const next = await providerApi('select', { id, purpose })
+        modelConfig = { ...modelConfig, ...next }
+      }
+      if (!research) {
+        settingsConnection = selected === 'local' ? null : selected === 'manual' ? settingsConnection : selected.startsWith('saved:') ? { kind: 'saved', provider: selected.slice(6) } : { kind: selected }
+      }
       header()
-      if (!inSession() && (tab === 'home' || tab === 'review' || (tab === 'prep' && sub === 'qa')))
-        render(false)
+      if (!inSession() && (tab === 'home' || tab === 'review' || (tab === 'prep' && sub === 'qa'))) render(false)
+      if (research) toast('研究与 Watch 已使用所选云端服务。')
       if (typeof after === 'function') await after()
     },
-    '确认选择',
+    research ? '用于研究与 Watch' : '用于答辩评委',
+    'wide-modal model-modal',
   )
-  const toggle = () =>
-    ($('manual-settings').hidden = !document.querySelector('input[name=mode][value=manual]').checked)
-  document.querySelectorAll('input[name=mode]').forEach((e) => (e.onchange = toggle))
-  toggle()
+  document.querySelectorAll('[data-purpose]').forEach((button) => (button.onclick = () => modelModal(after, button.dataset.purpose)))
+  const preset = $('provider-preset')
+  function fillProvider() {
+    const meta = config.presets.find((row) => row.id === preset.value) || config.presets.at(-1)
+    const old = config.saved.find((row) => row.id === preset.value)
+    $('provider-url').value = old?.url || meta.url || ''
+    $('provider-model').value = old?.model || meta.model || ''
+    $('provider-key').value = ''
+    $('provider-key').placeholder = old ? '已保存；留空表示不修改' : '输入对应平台的 API Key'
+    $('provider-models').innerHTML = (meta.models || []).map((name) => `<option value="${esc(name)}"></option>`).join('')
+    $('delete-provider').hidden = !old
+    $('provider-test').textContent = old ? `已保存于本机 · ${old.host} · 测试不会发送项目材料。` : '测试只发送“连接正常”，不会发送项目材料。'
+  }
+  preset.onchange = fillProvider
+  fillProvider()
+  $('test-provider').onclick = async () => {
+    const button = $('test-provider')
+    button.disabled = true
+    $('provider-test').textContent = '正在请求服务商验证，通常需要几秒…'
+    try {
+      const result = await providerApi('test', {
+        id: preset.value,
+        preset: preset.value,
+        url: $('provider-url').value,
+        model: $('provider-model').value,
+        key: $('provider-key').value,
+      })
+      $('provider-test').textContent = `连接成功 · ${result.model} 已返回结果。现在可以确认使用。`
+    } catch (err) {
+      $('provider-test').textContent = err.message
+    } finally {
+      button.disabled = false
+    }
+  }
+  $('delete-provider').onclick = async () => {
+    const row = savedProvider(preset.value)
+    if (!row || !confirm(`删除本机保存的 ${row.name} 配置与密钥？`)) return
+    await providerApi('delete', { id: row.id })
+    await modelModal(after, purpose)
+  }
 }
 
 function sessionRow(s) {
@@ -485,45 +623,59 @@ function hasAccess() {
 function home() {
   const deck = docs[0],
     v = current(),
-    past = sessions[0]
+    past = sessions[0],
+    completed = sessions.filter((s) => s.confirmed).length,
+    talk = project.preferences?.talk || 5,
+    ask = project.preferences?.ask || 5
+  const preparation = [
+    ['check', 'eye', '材料核对', '确认目标、方案与关键数据都有原文依据'],
+    ['outline', 'book', '讲解提纲', '逐页整理讲解关键词与表达重点'],
+    ['time', 'time', '篇幅安排', '按评分重点分配汇报时间'],
+    ['qa', 'chat', '问答练习', '提前看题、分工，或针对薄弱项重练'],
+  ]
   main.innerHTML = `<div class="title-row home-hero"><div><span class="tag">${esc(project.contest)}</span><h1>${esc(project.title)} ${ib('rename', '重命名', 'edit')}</h1>
- <p>主讲材料 V${v.number} · ${deck.pages.length} 页 · 已完成 ${sessions.filter((s) => s.confirmed).length} 场练习</p></div>
- <div class="line home-actions">${btn('nav', icon('book') + '分步准备', 'soft', 'prep')}${primaryAction()}</div></div>
+ <p>主讲材料 V${v.number} · ${deck.pages.length} ${deck.render === 'text' ? '段' : '页'} · 已完成 ${completed} 场练习</p></div>
+ <div class="line home-actions">${btn('nav', icon('files') + '管理材料', 'soft', 'files')}</div></div>
  ${materialNotes()}
- <div class="overview">
-  <article class="active-file"><div class="line between wrap card-head-row"><h2>本次主讲材料 ${tag('V' + v.number, 'ink')}</h2>${btn('pick-deck', '切换版本', 'soft')}</div>
+ <section class="practice-launch" aria-labelledby="launch-title">
+  <div class="launch-main">
+   <div class="line between wrap launch-heading"><span class="session-label"><i></i>下一场完整演练</span><span class="launch-model">${icon('spark')}${esc(connectionName())}</span></div>
+   <h2 id="launch-title">先汇报，再接受评委追问</h2>
+   <p>从设备检查到逐句复盘，一场连贯完成。无需提前选题，也不必重复上传材料。</p>
+   <div class="session-facts" aria-label="本场设置"><div><small>汇报</small><b>${String(talk).padStart(2, '0')}:00</b></div><div><small>问答</small><b>${String(ask).padStart(2, '0')}:00</b></div><div><small>材料版本</small><b>V${v.number}</b></div></div>
+   <div class="practice-path" aria-label="演练流程">${[
+     ['settings', '设备检查'],
+     ['play', '项目汇报'],
+     ['chat', '评委问答'],
+     ['replay', '回放复盘'],
+   ].map(([i, label]) => `<div>${icon(i)}<b>${label}</b></div>`).join('')}</div>
+  </div>
+  <div class="launch-action"><span class="ready-note ${capabilities.asr ? 'ready' : ''}">${capabilities.asr ? '本机语音转写已就绪' : '可在设备页安装语音转写'}</span>
+   ${btn('direct', icon('play') + '开始答辩', 'primary launch-button', '', 'id="direct"')}
+   <small>先检查设备与授权，不会直接录制</small>
+   ${btn('nav', '先做分步准备', 'link', 'prep')}
+  </div>
+ </section>
+ <div class="overview home-grid">
+  <article class="active-file"><div class="line between wrap card-head-row"><div><small class="section-label">本场使用</small><h2>主讲材料 ${tag('V' + v.number, 'ink')}</h2></div>${btn('pick-deck', '切换版本', 'soft')}</div>
    <button id="deck-preview" class="paper" data-op="preview-doc" data-key="${deck.id}" aria-label="预览主讲材料">
      ${slide(deck, 0)}<span class="zoom">${icon('crop')}预览大图</span>
    </button>
    <div class="line between details-row wrap"><div class="grow"><b>${esc(deck.name)}</b>
-    <small>V${v.number} · ${deck.pages.length} ${deck.render === 'text' ? '段 · 文字版' : '页'} · ${date(deck.created)} 上传</small></div>
+    <small>${deck.pages.length} ${deck.render === 'text' ? '段 · 文字版' : '页'} · ${date(deck.created)} 上传</small></div>
     ${btn('more-files', icon('add') + '补充材料', 'soft')}</div>
   </article>
-  <div class="overview-side">
-   <article class="next-steps"><div class="line between"><span class="tag emerald">推荐入口</span><span class="tag ${capabilities.asr ? '' : 'amber'}">${capabilities.asr ? '本机语音转写已就绪' : '设备页可安装语音转写'}</span></div>
-     <h2>完整汇报 + AI 评委语音问答</h2>
-     <p>设备确认后先汇报，再听评委提问并直接开口作答。边说边转文字，结束后生成可回放的复盘。</p>
-     <div class="route">
-       ${[
-         ['设备与授权', '检查麦克风并确认时长'],
-         ['限时汇报', '翻页讲解，评委静听'],
-         ['语音问答', '实时转写，逐题追问'],
-         ['复盘重练', '回放对照，单题重答'],
-       ]
-         .map(([a, b], i) => `<div><span>0${i + 1}</span><b>${a}</b><small>${b}</small></div>`)
-         .join('')}
-     </div>
-     <div class="start-inline">${btn('direct', icon('mic') + '开始设备检查', 'primary wide')}${btn('mobile-link', icon('phone') + '用手机练', 'soft')}</div>
-   </article>
-   <article class="last-record"><div class="line between"><h2>最近答辩</h2>${btn('nav', '全部记录', 'link', 'records')}</div>
-   ${past ? sessionRow(past) : '<p class="empty">还没有答辩记录。完成第一场后，可以从这里回到当时的片段。</p>'}
-   </article>
-  </div>
- </div><div id="import-status" role="status"></div>`
+  <article class="prep-checklist"><div class="line between card-head-row"><div><small class="section-label">按需准备</small><h2>上场前，再确认一件事</h2></div>${btn('nav', '全部', 'link', 'prep')}</div>
+   <div class="prep-list">${preparation.map(([key, ico, title, note]) => `<button type="button" class="prep-item" data-op="part" data-key="${key}"><span class="prep-item-icon">${icon(ico)}</span><span class="grow"><b>${title}</b><small>${note}</small></span>${icon('right')}</button>`).join('')}</div>
+  </article>
+ </div>
+ <article class="home-records"><div class="line between card-head-row"><div><small class="section-label">持续进步</small><h2>最近答辩</h2></div>${btn('nav', '全部记录', 'link', 'records')}</div>
+  ${past ? sessionRow(past) : `<div class="record-empty">${icon('time')}<div><b>第一场复盘会出现在这里</b><p>完成答辩后，可回到原话、对应材料和每一个追问。</p></div></div>`}
+ </article><div id="import-status" role="status"></div>`
 }
 function records() {
   main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)}</small><h1>答辩记录</h1></div>${primaryAction()}</div>
-  <article>${sessions.map(sessionRow).join('') || '<p class="empty">确认结束后，本场的时间轴和报告会保存在这里。</p>'}</article>
+  <article>${sessions.map(sessionRow).join('') || `<div class="record-empty">${icon('time')}<div><b>还没有已结束的答辩</b><p>确认结束后，本场的时间轴、逐句原话和报告会保存在这里。</p></div></div>`}</article>
   <small>按浏览器隔离，手动删除前保留。删除场次将清理会话录像与转写，已固定的项目文件仍会保留。</small>`
 }
 async function openRecord(id) {
@@ -900,12 +1052,13 @@ function prepareQA() {
 }
 function prep() {
   const panels = { check: prepareCheck, outline: prepareOutline, time: prepareTiming, qa: prepareQA }
-  main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)} · V${current().number}</small><h1>分步准备</h1></div>${primaryAction()}</div>
-  <div class="prep-grid"><div class="prep-nav">
+  const partIcons = { check: 'eye', outline: 'book', time: 'time', qa: 'chat' }
+  main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)} · V${current().number}</small><h1>分步准备</h1><p>四项准备可自由切换，所有修改都会带入下一场答辩。</p></div>${primaryAction()}</div>
+  <div class="prep-grid"><div class="prep-nav" role="tablist" aria-label="准备项目">
   ${Object.keys(panels)
-    .map((k, i) => btn('part', `<span>0${i + 1}</span>${names[i]}`, k === sub ? 'chosen' : '', k))
+    .map((k) => btn('part', `<span>${icon(partIcons[k])}</span>${names[Object.keys(panels).indexOf(k)]}`, k === sub ? 'chosen' : '', k, k === sub ? 'role="tab" aria-selected="true"' : 'role="tab" aria-selected="false"'))
     .join('')}
-  <small>任选一项准备，随时进场。<br>练习提示只在准备区显示。</small></div>
+  <small>练习提示只在准备区显示，正式录制时自动收起。</small></div>
   <article>${panels[sub]()}</article></div>`
   if (sub === 'qa') {
     $('tools-host').append(tools)
@@ -1000,6 +1153,9 @@ function createResearch() {
     accent: '#18181B',
     material: () => (project ? text() : ''),
     example: '你想从哪些真实案例中学习，或有哪些方案需要核实？',
+    presetGoal:
+      '检索软件创新大赛（软创）往年公开展示、决赛或答辩实录、评委提问与赛事评审资料。优先寻找带完整语境的原题、问答视频或字幕，记录年份、赛道、项目类型与来源；区分评委原话和模型推演。结合当前项目整理可练习的问题，并向 Watch 下发公开来源与检索词，关注新一届评审规则、公开问答和高频追问的变化。',
+    configure: () => modelModal(null, 'research'),
     actionLabel: '加入练习并设为首问',
     mark: (label) => {
       if (project) $('research').textContent = label ? '自主研究 · ' + label : '自主研究与 Watch'

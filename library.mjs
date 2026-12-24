@@ -214,12 +214,18 @@ export async function sendRecording(s) {
   const { received } = await studio(s, 'open', { version: s.version })
   const present = new Set(received)
   const holes = []
-  for (let i = 0; i < s.count; i++) {
-    if (present.has(i)) continue
-    const blob = await get('chunks', [s.id, i])
-    if (blob) await studio(s, 'chunk', blob, i)
-    else holes.push(i)
+  const missing = []
+  for (let i = 0; i < s.count; i++) if (!present.has(i)) missing.push(i)
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < missing.length) {
+      const i = missing[cursor++]
+      const blob = await get('chunks', [s.id, i])
+      if (blob) await studio(s, 'chunk', blob, i)
+      else holes.push(i)
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(3, missing.length || 1) }, worker))
   if (!s.confirmed) return { state: 'recording' }
   const receipt = await studio(s, 'finish', {
     expected: s.count,

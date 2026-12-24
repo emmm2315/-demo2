@@ -53,6 +53,11 @@ const DEFAULT_VOICES = [
 const WAVE_BARS = 28
 const WAVE_COLOR = '#2563EB'
 let active = null
+const inFlightSyncs = new Map()
+
+export function pendingSync(sid) {
+  return inFlightSyncs.get(sid) || null
+}
 
 export function inSession() {
   return !!active
@@ -60,15 +65,30 @@ export function inSession() {
 export function forceStop() {
   active?.shutdown()
 }
-export async function syncTake(s) {
-  if (!s.confirmed) return
-  try {
-    await sendRecording(s)
-    s.synced = true
-  } catch {
-    s.synced = false
-  }
-  if (await get('sessions', s.id)) await put('sessions', s)
+export function syncTake(s) {
+  if (!s.confirmed) return Promise.resolve()
+  const existing = inFlightSyncs.get(s.id)
+  if (existing) return existing
+  const task = (async () => {
+    try {
+      await sendRecording(s)
+      s.synced = true
+    } catch {
+      s.synced = false
+    }
+    const latest = await get('sessions', s.id)
+    if (latest) {
+      latest.synced = s.synced
+      latest.missing = s.missing
+      await put('sessions', latest)
+    }
+  })()
+  inFlightSyncs.set(s.id, task)
+  task.then(
+    () => inFlightSyncs.delete(s.id),
+    () => inFlightSyncs.delete(s.id),
+  )
+  return task
 }
 
 export function preview({
@@ -147,7 +167,9 @@ export function preview({
     failedJobs = [],
     lastAsrError = '',
     asrInstallTimer = null,
-    asrInstallText = ''
+    asrInstallText = '',
+    visionInstallTimer = null,
+    visionInstallText = ''
   const invalidTokens = new Set()
   let neural = null,
     tts = null,
@@ -272,6 +294,7 @@ export function preview({
     stopTtsPlayback()
     clearInterval(interval)
     clearTimeout(asrInstallTimer)
+    clearTimeout(visionInstallTimer)
     window.removeEventListener('keydown', keyboard)
     window.removeEventListener('beforeunload', preventExit)
     window.removeEventListener('pagehide', onPageHide)
@@ -397,9 +420,10 @@ export function preview({
         ${btn('mobile-link', icon('phone') + '手机练习', 'soft')}
       </div>
       <div class="lobby-heading">
-        <span class="step-badge">第 1 步 · 设备与设置</span>
+        <span class="step-badge">正式演练 · 开始前检查</span>
         <h1>${target?.mode === 'chapter' ? '章节重讲' : target?.mode === 'answer' ? '单题重答' : '准备开始一场答辩'}</h1>
         <p>${target ? '原场记录会保留，本次练习单独保存。' : '确认采集方式、语音转写与时间。开始正式录制后，练习提示会自动收起。'}</p>
+        <div class="lobby-flow" aria-label="开始流程"><span>${icon('settings')}设置演练</span><i></i><span>${icon('mic')}检测设备</span><i></i><span>${icon('play')}授权并开始</span></div>
       </div>
       ${target ? `<div class="prior"><div class="line between wrap"><b>本次练习目标</b>${target.sid && target.segment ? btn('previous', '回看上次片段', 'link', '', 'id="prior-toggle"') : ''}</div><p>${esc(target.goal)}</p><small>${esc(target.action || '')}</small><div id="prior-media"></div></div>` : ''}
       ${!window.isSecureContext ? `<div class="notice insecure-notice"><b>麦克风被浏览器安全策略禁用</b><p>局域网 HTTP 地址无法调用手机麦克风。请在电脑本机用 localhost 练习，或改用 HTTPS 局域网模式。</p>${btn('mobile-link', '查看手机 HTTPS 连接方法', 'soft')}</div>` : ''}
@@ -445,7 +469,7 @@ export function preview({
           <label>同场人数<select id="people">${[1, 2, 3, 4, 5, 6, 7, 8].map((i) => opt(i, i === 1 ? '单人' : i + ' 人 · 共用一台设备', settings.people)).join('')}</select></label>
           <div id="members"></div>
           <div class="judge-model-row line between wrap">
-            <div><small>评委出题模型</small><b>${connection ? 'AI 评委 · ' + (connection.kind === 'codex' ? 'Codex' : '兼容 API') : '本地规则评委'}</b></div>
+            <div><small>评委出题模型</small><b>${connection ? 'AI 评委 · ' + (connection.kind === 'codex' ? 'Codex' : connection.kind === 'saved' ? '已保存的云端 API' : connection.kind === 'configured' ? '环境 API' : '兼容 API') : '本地规则评委'}</b></div>
             ${btn('lobby-model', '切换模型', 'soft')}
           </div>
           ${target?.mode === 'chapter' ? '' : `<label class="tick"><input type="checkbox" id="read-q" ${settings.tts ? 'checked' : ''}><span>语音播报评委问题<small>建议佩戴耳机，避免评委声音被再次录入</small></span></label>
@@ -461,7 +485,7 @@ export function preview({
                       : ''
                   }
                 </div>
-                ${settings.mode === 'video' ? `<label class="tick"><input type="checkbox" id="screening" ${settings.vision ? 'checked' : ''} ${!capabilities.vision ? 'disabled' : ''}><span>结束后本机检查画面<small>${capabilities.vision ? '仅筛查较长的人脸或姿态缺失区间' : '未安装画面分析组件，可忽略'}</small></span></label>` : ''}`
+                ${settings.mode === 'video' ? `<div class="vision-settings"><label class="tick"><input type="checkbox" id="screening" ${settings.vision ? 'checked' : ''} ${!capabilities.vision ? 'disabled' : ''}><span>复盘时进行端侧姿态检查<small>${capabilities.vision ? '人脸 + 33 点人体姿态；提示持续低头、歪头、身体倾斜、手部遮脸或出画，不做情绪与自信度评分' : '首次使用需安装本机视觉组件；安装后画面无需上传'}</small></span></label>${!capabilities.vision ? `<div class="asr-install-box"><p>只在本机分析录像，约每秒抽取一帧。多人答辩不会直接判为异常。</p>${btn('install-vision', visionInstallText.includes('正在') ? '正在安装…' : '安装端侧姿态识别', 'soft', '', `id="install-vision-btn" ${visionInstallText.includes('正在') ? 'disabled' : ''}`)}<small id="vision-install-state" role="status">${esc(visionInstallText || '也可以暂不安装，不影响录制和语音问答。')}</small></div>` : ''}</div>` : ''}`
               : ''
           }
           <div class="consent">
@@ -814,6 +838,49 @@ export function preview({
     } catch (err) {
       asrInstallText = reason(err)
       if ($('asr-install-state')) $('asr-install-state').textContent = asrInstallText
+      if (button) button.disabled = false
+    }
+  }
+
+  async function installVision() {
+    const button = $('install-vision-btn')
+    if (button) button.disabled = true
+    visionInstallText = '正在启动安装…'
+    if ($('vision-install-state')) $('vision-install-state').textContent = visionInstallText
+    try {
+      const res = await fetch('/vision/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      const data = await res.json()
+      if (!res.ok) throw Error(data.error || '无法启动安装')
+      const poll = async () => {
+        if (phase !== 'preview') return
+        try {
+          const st = await (await fetch('/vision/status')).json()
+          visionInstallText = st.error || st.stage || (st.ready ? '端侧姿态识别已就绪' : '')
+          if ($('vision-install-state')) $('vision-install-state').textContent = visionInstallText
+          if (st.ready) {
+            capabilities.vision = true
+            settings.vision = true
+            drawPreview()
+            toast('端侧姿态识别已就绪，复盘时将在本机分析画面。')
+            return
+          }
+          if (st.error) {
+            if (button) button.disabled = false
+            return
+          }
+          visionInstallTimer = setTimeout(poll, 2000)
+        } catch {
+          visionInstallTimer = setTimeout(poll, 4000)
+        }
+      }
+      visionInstallTimer = setTimeout(poll, 1200)
+    } catch (err) {
+      visionInstallText = reason(err)
+      if ($('vision-install-state')) $('vision-install-state').textContent = visionInstallText
       if (button) button.disabled = false
     }
   }
@@ -1525,7 +1592,22 @@ export function preview({
     tts.timer = setTimeout(finish, Math.min(60000, Math.max(12000, current.q.length * 450)))
   }
 
+  const prefetchedTts = new Set()
+  function prefetchTts(text) {
+    const value = String(text || '').trim()
+    if (!settings.tts || !capabilities.tts || !value) return
+    const key = `${settings.voice || 'yunyang'}\0${value.slice(0, 600)}`
+    if (prefetchedTts.has(key)) return
+    prefetchedTts.add(key)
+    fetch('/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: value.slice(0, 600), voice: settings.voice || 'yunyang', rate: '-4%' }),
+    }).catch(() => {})
+  }
+
   async function speak() {
+    prefetchTts(first?.q)
     const ticket = ++voiceTicket
     stopTtsPlayback()
     if (ending) return
@@ -1718,7 +1800,7 @@ export function preview({
           s.confirmed = true
           s.endedAt = Date.now()
           await persist()
-          await syncTake(s)
+          syncTake(s)
           shutdown()
           await finished(s, connection)
         } catch {
@@ -1760,6 +1842,7 @@ export function preview({
       }
     },
     'install-asr': installAsr,
+    'install-vision': installVision,
     devices: requestDevice,
     begin,
     prev: () => navigate(-1),

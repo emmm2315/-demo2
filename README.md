@@ -11,20 +11,20 @@ python -m pip install --target .deps -r requirements.txt
 python -B server.py
 ```
 
-录制可直接使用浏览器能力。需要在本机识别讲话时，可以在设备检查页点击“安装本机语音识别（约 200 MB）”一键安装，也可以提前手动执行下面的命令；需要抽查画面时执行第二条。安装会下载依赖与模型文件到本目录，识别期间不会联网下载。
+录制可直接使用浏览器能力。需要在本机识别讲话时，可以在设备检查页点击“安装本机语音识别（约 200 MB）”一键安装；需要端侧姿态与镜头表现检查时，可在同一页点击“安装端侧姿态识别”。也可以提前手动执行下面的命令。安装会下载依赖与模型文件到本目录，识别期间不会联网下载。
 
 ```powershell
 python -B prepare_media.py
 python -B prepare_vision.py
 ```
 
-第一条将语音工具和 Whisper base 安装到 `.media`，也用于公开媒体取样。第二条在 `.vision` 安装 PyAV、[MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker?tab=Python) 和校验过的模型。语音转写安装一次即可在本机离线识别，不需要每次联网；未安装时也可以补录文字或切换文字练习。
+第一条将语音工具和 Whisper base 安装到 `.media`，也用于公开媒体取样。第二条在 `.vision` 安装 PyAV、MediaPipe Face Landmarker 与 Pose Landmarker Lite，以及经过 SHA-256 校验的模型。复盘时约每秒抽取一帧，在本机提示持续低头、歪头、身体倾斜、手部遮脸、出画或关键点不完整等片段；连续五秒以上才列出，不推断情绪、身份或自信度，也不自动评分。语音转写安装一次即可在本机离线识别，不需要每次联网；未安装时也可以补录文字或切换文字练习。
 
 语音识别使用常驻本地 Whisper 进程（模型只加载一次），按句接收浏览器通过 `AudioWorklet` 采集并线性重采样到 16 kHz 的 PCM。默认按中文（`DAL_ASR_LANGUAGE=zh`）识别，可设为 `auto` 自动检测语种；默认模型路径来自 `.media/models`，仍可用 `RESEARCH_ASR_MODEL` 指向其他本地模型目录。进入局域网代理环境时，`edge-tts` 会自动读取系统代理（如本机代理端口）或 `HTTPS_PROXY` 环境变量。
 
 评委播报由本机服务合成：基础依赖里的 `edge-tts` 把题目文字发到微软的在线语音服务，取回音频后在浏览器播放，题目相同的重复播报直接走本机缓存。该服务不可用或离线时退回浏览器自带的语音，浏览器也没有语音时只显示题目。也可以在启动前设置 `TTS_API_KEY`、`TTS_URL`（兼容 OpenAI `/v1/audio/speech` 的接口）、`TTS_MODEL`、`TTS_VOICE`，改用自己选的语音接口。录制与播报需要浏览器支持，建议佩戴耳机。
 
-界面规范见 [DESIGN_SPEC.md](DESIGN_SPEC.md)（现行 V3 浅色设计系统，参考 GitHub Primer 功能令牌与 Cal.com 开源 UI）。旧版 V2 原型保留在 [design/v2-design-preview.html](design/v2-design-preview.html) 仅作历史参考。若之前已启动过旧版答练命令行窗口，请先关闭它再运行 `start.bat`；服务端通过 build 标识避免静默复用旧 Python 进程。
+界面规范见 [DESIGN_SPEC.md](DESIGN_SPEC.md)（现行 V3.1 浅色工作台，采用桌面侧边导航、单一演练主入口与横向准备任务栏；功能色彩延续 GitHub Primer 与 Cal.com 开源 UI 的克制风格）。旧版 V2 原型保留在 [design/v2-design-preview.html](design/v2-design-preview.html) 仅作历史参考。若之前已启动过旧版答练命令行窗口，请先关闭它再运行 `start.bat`；服务端通过 build 标识避免静默复用旧 Python 进程。
 
 ## 手机端使用（局域网 + HTTPS）
 
@@ -37,6 +37,19 @@ python -B prepare_vision.py
 5. 如果只想让手机以文字方式练习，可以不勾选语音播报或使用文字模式；若提示麦克风权限失败，请检查手机系统设置中该浏览器是否有麦克风权限、证书页面是否已放行。仅在受信任的家庭/宿舍 Wi-Fi 下开启 `--lan`，不要暴露到公网。
 
 自定义监听参数：`python -B server.py --host 0.0.0.0 --port 18766 --https --open`（也可用环境变量 `DAL_HOST`、`DAL_PORT`、`DAL_HTTPS=1`）。不加 `--lan` 时默认只监听 `127.0.0.1`；重复运行同端口同版本的 `start-mobile.bat` 只会复用已启动的服务，不会重复占用端口。
+
+## 模型与云服务配置
+
+进入项目后，点击右上角“模型与云服务”。面板分为两个用途：
+
+- **答辩评委**：负责现场出题、追问与复盘。可先使用本地规则，也可选择本机 Codex、启动环境变量或已保存 API。
+- **研究与 Watch**：负责理解研究目标、规划公开检索、分析证据并生成观察信号。可使用 Codex 或已保存的云端 API；本机服务执行公开检索与变化检查，不是端侧大模型。
+
+选择“接入 / 管理 API”后，可选择 Kimi / Moonshot、DeepSeek、通义千问 / 百炼、智谱 GLM、豆包 / 火山方舟、OpenAI 或自定义 OpenAI 兼容服务。预设会填写接口和可用模型示例，模型名仍应与账户实际开通情况一致。接口既可填写完整的 `/chat/completions` 地址，也可填写常见的 `/v1` 基础地址。点击“测试连接”只发送一条最小测试文本，不发送项目材料。
+
+密钥由本机 Python 服务保存到 `%LOCALAPPDATA%\DalStudio\model-providers.json`（可用 `DAL_HOME` 改目录），不会写入项目、IndexedDB 或仓库，也不会通过配置接口返回浏览器。该文件是本机单用户明文配置，不应分享；仍可用环境变量代替保存。仅用于当前答辩页面时可取消“保存到这台电脑”；Watch 是后台任务，因此必须保存 API 或使用 Codex。
+
+建议按任务分配额度：现场评委优先稳定与追问质量，研究和 Watch 可选速度更快的模型。Watch 默认复查只比较公开来源和检索结果，不消耗模型调用；只有启用“有变化时调用模型筛选”才追加分析。配置不等于免费额度，测试与正式调用是否收费取决于所选平台。
 
 ## 第一次答辩
 
@@ -58,7 +71,7 @@ python -B prepare_vision.py
 
 ## 自主研究与 Watch
 
-在“分步准备 → 问答练习”点击“自主研究与 Watch”，输入目标后启动。Agent 会自行搜索与选择公开网页、资料和可用的视频，不要求提供链接或字幕。已有历史时，“新研究”开始独立任务，“调整目标”带上上轮摘要与待核实事项。确认目标后可关闭面板，请保持本机服务运行。
+在“分步准备 → 问答练习”点击“自主研究与 Watch”，可直接使用“软创往年问答”任务模板，或输入其他目标后启动。云端模型先理解目标并拆解检索角度，本机服务再执行公开搜索、读取网页与可用媒体，最后生成带来源的问题和 Watch 观察项。模型任务理解、实际检索过程、引文与失败记录都可核对；公开评委原话与模型推演明确区分。已有历史时，“新研究”开始独立任务，“调整目标”带上上轮摘要与待核实事项。确认目标后可关闭面板，请保持本机服务运行。
 
 ## 研究模型与媒体
 

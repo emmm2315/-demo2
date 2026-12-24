@@ -290,7 +290,49 @@ def start_asr_install():
 
 
 def has_vision():
-    return (VISION / "face_landmarker.task").is_file() and (VISION / "mediapipe").is_dir()
+    return (
+        (VISION / "face_landmarker.task").is_file()
+        and (VISION / "pose_landmarker_lite.task").is_file()
+        and (VISION / "mediapipe").is_dir()
+        and (VISION / "av").is_dir()
+    )
+
+
+VISION_INSTALL = {"installing": False, "stage": "", "error": ""}
+VISION_INSTALL_LOCK = threading.Lock()
+
+
+def vision_install_status():
+    return {"ready": has_vision(), **VISION_INSTALL}
+
+
+def start_vision_install():
+    with VISION_INSTALL_LOCK:
+        if VISION_INSTALL["installing"] or has_vision():
+            return vision_install_status()
+        VISION_INSTALL.update(installing=True, stage="正在安装本机人脸与人体姿态组件…", error="")
+
+        def work():
+            try:
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", str(ROOT / "prepare_vision.py")],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    cwd=str(ROOT),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                code = proc.wait(timeout=1200)
+                if code == 0 and has_vision():
+                    VISION_INSTALL.update(stage="端侧姿态识别已就绪", error="")
+                else:
+                    VISION_INSTALL.update(stage="", error="安装未完成，请检查网络后重试，或手动运行 python -B prepare_vision.py。")
+            except Exception:  # noqa: BLE001 - report safe summary
+                VISION_INSTALL.update(stage="", error="安装超时或失败，请检查网络后重试，或手动运行 python -B prepare_vision.py。")
+            finally:
+                VISION_INSTALL["installing"] = False
+
+        threading.Thread(target=work, daemon=True).start()
+        return vision_install_status()
 
 
 class Studio:
@@ -393,7 +435,6 @@ class Studio:
                 [
                     body.get("material"),
                     body.get("segments"),
-                    body.get("visual"),
                     body.get("metrics"),
                     body.get("revision"),
                 ],

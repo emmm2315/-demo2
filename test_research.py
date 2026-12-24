@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import threading
@@ -220,6 +221,211 @@ class TestResearch(unittest.TestCase):
         }
         leads = consider_changes({"goal": "study", "summary": "notes"}, [changed], fake)
         self.assertEqual([x["quote"] for x in leads], ["new data"])
+
+    def test_saved_cloud_provider_drives_research_and_watch(self):
+        import research.provider as provider
+        from providers import ProviderStore
+
+        with tempfile.TemporaryDirectory() as tmp, patch("providers.public_address", return_value=True):
+            store = ProviderStore(Path(tmp) / "providers.json")
+            store.save({"preset": "deepseek", "key": "local-test-secret", "use_research": True})
+            with (
+                patch.object(provider, "provider_store", store),
+                patch.object(provider.shutil, "which", return_value=None),
+                patch.object(provider, "chat_completion", return_value='{"ok": true}') as call,
+            ):
+                info = provider.settings()
+                self.assertTrue(info["available"])
+                self.assertEqual(info["provider"], "chat")
+                model = provider.Model(lambda *args: None, threading.Event())
+                result = model.ask("测试", {"goal": "软创往年提问"}, {"type": "object"})
+                self.assertEqual(result, {"ok": True})
+                self.assertEqual(call.call_args.args[0]["id"], "deepseek")
+                self.assertTrue(call.call_args.kwargs["json_mode"])
+
+    def test_environment_key_drives_research_and_watch_without_saved_provider(self):
+        import research.provider as provider
+        from providers import ProviderStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ProviderStore(Path(tmp) / "providers.json")
+            with (
+                patch.object(provider, "provider_store", store),
+                patch.object(provider.shutil, "which", return_value=None),
+                patch.dict(os.environ, {"LLM_API_KEY": "env-test-secret", "LLM_MODEL": "gpt-4o-mini"}),
+                patch.object(provider, "chat_completion", return_value='{"ok": true}') as call,
+            ):
+                info = provider.settings()
+                self.assertTrue(info["available"])
+                self.assertEqual(info["provider"], "chat")
+                self.assertEqual(info["model"], "gpt-4o-mini")
+                model = provider.Model(lambda *args: None, threading.Event())
+                result = model.ask("测试", {"goal": "软创往年提问"}, {"type": "object"})
+                self.assertEqual(result, {"ok": True})
+                connection = call.call_args.args[0]
+                self.assertEqual(connection["id"], "environment")
+                self.assertEqual(connection["key"], "env-test-secret")
+                self.assertTrue(call.call_args.kwargs["json_mode"])
+
+    def test_research_and_watch_do_not_block_each_other(self):
+        import threading
+        import time
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = Service("x", "test", Path(tmp) / "queue.db")
+            svc.save(
+                {
+                    "id": "watch",
+                    "scope": "default",
+                    "created": 1,
+                    "state": "complete",
+                    "events": [],
+                    "watches": [{"id": "source"}],
+                }
+            )
+            svc.research_workers["busy-research"] = (threading.Event(), None)
+            started = threading.Event()
+            release = threading.Event()
+
+            def check(_watch):
+                started.set()
+                self.assertTrue(release.wait(2))
+                return {"state": "same"}
+
+            with patch("research.service.check_watch", side_effect=check) as call:
+                try:
+                    svc.submit("default", {"id": "watch"}, recheck=True)
+                    self.assertTrue(started.wait(2))
+                    self.assertIn("busy-research", svc.research_workers)
+                finally:
+                    release.set()
+                deadline = time.time() + 2
+                while svc.watch_workers and time.time() < deadline:
+                    time.sleep(0.01)
+                self.assertFalse(svc.watch_workers)
+                call.assert_called_once()
+
+    def test_watch_policy_persistence_and_due_trigger(self):
+        import time
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "queue.db"
+            svc = Service("x", "test", database)
+            svc.save(
+                {
+                    "id": "watch",
+                    "scope": "default",
+                    "created": 1,
+                    "state": "complete",
+                    "events": [],
+                    "watches": [{"id": "source"}],
+                }
+            )
+            result = svc.api(
+                "watch_policy",
+                {"id": "watch", "enabled": True, "interval_sec": 1800, "auto_triage": False},
+            )
+            self.assertTrue(result["watch_policy"]["enabled"])
+
+            restored = Service("x", "test", database)
+            policy = restored.get("default", "watch")["watch_policy"]
+            self.assertEqual(policy["interval_sec"], 1800)
+            due = policy["next_check_at"] + 1
+            with patch("research.service.check_watch", return_value={"state": "changed"}) as call:
+                self.assertEqual(restored.check_due_watches(now=due), ["watch"])
+                deadline = time.time() + 2
+                while restored.watch_workers and time.time() < deadline:
+                    time.sleep(0.01)
+                call.assert_called_once()
+            saved = restored.get("default", "watch")
+            self.assertEqual(saved["watch_policy"]["next_check_at"], due + 1800)
+            self.assertEqual(saved["watch_policy"]["unread_changes"], 1)
+            self.assertEqual(restored.history("default")[0]["watch_policy"], saved["watch_policy"])
+
+    def test_engine_media_sampling_runs_in_parallel_without_blocking_pages(self):
+        import threading
+        from unittest.mock import patch
+        from research.engine import Research
+
+        agent = Research.__new__(Research)
+        agent.attempted = set()
+        agent.seen_text = set()
+        agent.read = {}
+        agent.blocks = {}
+        agent.media_count = 0
+        agent.media_tried = 0
+        agent.keys = {"研究"}
+        agent.cancel = threading.Event()
+        agent.model = object()
+        agent.event = lambda *args, **kwargs: None
+        rows = [
+            {
+                "id": f"R{i}",
+                "url": f"https://example.test/{i}",
+                "title": f"页面 {i}",
+                "via": "test",
+                "purpose": "test",
+            }
+            for i in range(2)
+        ]
+        pages = {
+            row["url"]: {
+                "url": row["url"],
+                "title": row["title"],
+                "text": "研究正文" * 30 + row["id"],
+                "level": "page",
+                "videos": ["video"],
+                "tracks": [],
+                "links": [],
+            }
+            for row in rows
+        }
+        both_started = threading.Event()
+        release = threading.Event()
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+
+        def sample(*_args):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                if active == 2:
+                    both_started.set()
+            try:
+                self.assertTrue(release.wait(2))
+                return "video", [{"text": "研究媒体转录", "at": 0}]
+            finally:
+                with lock:
+                    active -= 1
+
+        errors = []
+
+        def collect():
+            try:
+                with (
+                    patch("research.engine.read_page", side_effect=lambda url: pages[url]),
+                    patch("research.engine.media.sample", side_effect=sample),
+                ):
+                    agent.collect(rows)
+            except Exception as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=collect)
+        worker.start()
+        self.assertTrue(both_started.wait(2))
+        self.assertEqual(len(agent.read), 2)
+        self.assertTrue(all(info["quotes"] for info in agent.read.values()))
+        release.set()
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(peak, 2)
+        self.assertEqual(agent.media_count, 2)
+        self.assertTrue(all(info["level"] == "video" for info in agent.read.values()))
 
     def test_recovery_isolation_and_stop(self):
         with tempfile.TemporaryDirectory() as tmp:

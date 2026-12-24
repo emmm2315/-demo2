@@ -3,6 +3,7 @@
 import http.client
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -20,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / ".deps"))
 import booth
 import server
 from booth import StateError, Studio
-from screening import ranges
+from screening import face_angles, frame_state, pose_state, ranges
 from speech import utterances
 
 
@@ -97,6 +98,254 @@ class StudioCase(unittest.TestCase):
             ranges([(n * 1000, "unclear") for n in range(7)]),
             [{"kind": "unclear", "from": 0, "to": 6000}],
         )
+        self.assertEqual(ranges([(n * 1000, "group") for n in range(8)]), [])
+
+    def test_pose_rules_require_visible_landmarks_and_sustained_actions(self):
+        landmarks = [SimpleNamespace(x=0.5, y=0.5, visibility=1.0) for _ in range(33)]
+        landmarks[11] = SimpleNamespace(x=0.40, y=0.30, visibility=1.0)
+        landmarks[12] = SimpleNamespace(x=0.60, y=0.30, visibility=1.0)
+        landmarks[23] = SimpleNamespace(x=0.43, y=0.70, visibility=1.0)
+        landmarks[24] = SimpleNamespace(x=0.57, y=0.70, visibility=1.0)
+        landmarks[0] = SimpleNamespace(x=0.50, y=0.12, visibility=1.0)
+        landmarks[15] = SimpleNamespace(x=0.20, y=0.60, visibility=1.0)
+        landmarks[16] = SimpleNamespace(x=0.80, y=0.60, visibility=1.0)
+        self.assertEqual(pose_state(landmarks), "normal")
+        landmarks[0].y = 0.32
+        self.assertEqual(pose_state(landmarks), "down")
+        landmarks[0].y = 0.12
+        landmarks[15].x, landmarks[15].y = 0.50, 0.13
+        self.assertEqual(pose_state(landmarks), "hand_face")
+        landmarks[15].x, landmarks[15].y = 0.20, 0.60
+        landmarks[12].y = 0.55
+        self.assertEqual(pose_state(landmarks), "lean")
+        landmarks[12].y = 0.30
+        landmarks[11].visibility = 0.1
+        self.assertEqual(pose_state(landmarks), "framing")
+
+    def test_chat_completion_retries_without_response_format_on_http_400(self):
+        from providers import chat_completion
+
+        bodies = []
+        opener = Mock()
+
+        def open_(req, timeout=60):
+            bodies.append(json.loads(req.data.decode("utf-8")))
+            if len(bodies) == 1:
+                raise urllib.error.HTTPError(req.full_url, 400, "bad request", None, io.BytesIO(b""))
+            return io.BytesIO(
+                json.dumps({"choices": [{"message": {"content": '{"ok": true}'}}]}).encode("utf-8")
+            )
+
+        opener.open.side_effect = open_
+        connection = {
+            "id": "test",
+            "name": "测试接口",
+            "url": "https://api.example.com/v1/chat/completions",
+            "model": "test-model",
+            "key": "test-key",
+        }
+        with patch("providers.urllib.request.build_opener", return_value=opener):
+            result = chat_completion(
+                connection, [{"role": "user", "content": "hi"}], json_mode=True, timeout=5
+            )
+        self.assertEqual(result, '{"ok": true}')
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("response_format", bodies[0])
+        self.assertNotIn("response_format", bodies[1])
+
+    def test_frame_state_uses_face_angles_without_overriding_pose_anomalies(self):
+        landmarks = [SimpleNamespace(x=0.5, y=0.5, visibility=1.0) for _ in range(33)]
+        landmarks[11] = SimpleNamespace(x=0.40, y=0.30, visibility=1.0)
+        landmarks[12] = SimpleNamespace(x=0.60, y=0.30, visibility=1.0)
+        landmarks[23] = SimpleNamespace(x=0.43, y=0.70, visibility=1.0)
+        landmarks[24] = SimpleNamespace(x=0.57, y=0.70, visibility=1.0)
+        landmarks[0] = SimpleNamespace(x=0.50, y=0.12, visibility=1.0)
+        landmarks[15] = SimpleNamespace(x=0.20, y=0.60, visibility=1.0)
+        landmarks[16] = SimpleNamespace(x=0.80, y=0.60, visibility=1.0)
+
+        def rotation(axis, degree):
+            a = math.radians(degree)
+            c, s = math.cos(a), math.sin(a)
+            m = [[1.0 if i == j else 0.0 for j in range(4)] for i in range(4)]
+            if axis == "x":
+                m[1][1], m[1][2], m[2][1], m[2][2] = c, -s, s, c
+            elif axis == "y":
+                m[0][0], m[0][2], m[2][0], m[2][2] = c, s, -s, c
+            else:
+                m[0][0], m[0][1], m[1][0], m[1][1] = c, -s, s, c
+            return m
+
+        self.assertEqual(frame_state([landmarks], [rotation("z", 30)]), "tilt")
+        self.assertEqual(frame_state([landmarks], [rotation("y", 40)]), "away")
+        self.assertEqual(frame_state([landmarks], [rotation("x", 35)]), "down")
+        pitch, yaw, roll = face_angles(rotation("z", 30))
+        self.assertAlmostEqual(roll, 30, places=5)
+        self.assertAlmostEqual(pitch, 0, places=5)
+        self.assertAlmostEqual(yaw, 0, places=5)
+        self.assertEqual(frame_state([landmarks], []), "normal")
+        self.assertEqual(frame_state([landmarks, landmarks], [rotation("z", 30)]), "group")
+
+        landmarks[15].x, landmarks[15].y = 0.50, 0.13
+        self.assertEqual(frame_state([landmarks], [rotation("z", 40)]), "hand_face")
+        landmarks[15].x, landmarks[15].y = 0.20, 0.60
+        landmarks[12].y = 0.55
+        self.assertEqual(frame_state([landmarks], [rotation("y", 45)]), "lean")
+
+    def test_analyze_cache_ignores_visual_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            studio = Studio(Path(tmp) / "home")
+            studio.begin("owner", "s1", "v1")
+            studio.close("owner", "s1", {"confirmed": True, "expected": 0, "partial": True})
+            calls = []
+
+            def call(kind, body):
+                calls.append(body)
+                return {"summary": "ok", "findings": []}
+
+            body = {
+                "material": "m",
+                "segments": [{"id": "a", "text": "开场介绍"}],
+                "metrics": {"talk": 1},
+                "revision": 1,
+                "visual": {"samples": 2, "ranges": []},
+            }
+            first = studio.analyze("owner", "s1", body, call)
+            # 端侧姿态结果变化不影响评分缓存：同一份输入直接命中缓存。
+            again = studio.analyze("owner", "s1", dict(body, visual={"samples": 9, "ranges": [{"kind": "away"}]}), call)
+            self.assertEqual(first, {"summary": "ok", "findings": []})
+            self.assertEqual(again, first)
+            self.assertEqual(len(calls), 1)
+
+    def test_screening_run_detects_face_and_pose_in_parallel(self):
+        import screening
+
+        barrier = threading.Barrier(2)
+
+        def lm(x, y):
+            return SimpleNamespace(x=x, y=y, visibility=1.0)
+
+        landmarks = [lm(0.5, 0.5)] * 33
+        landmarks[11] = lm(0.40, 0.30)
+        landmarks[12] = lm(0.60, 0.30)
+        landmarks[23] = lm(0.43, 0.70)
+        landmarks[24] = lm(0.57, 0.70)
+        landmarks[0] = lm(0.50, 0.10)
+        landmarks[15] = lm(0.20, 0.60)
+        landmarks[16] = lm(0.80, 0.60)
+        identity = [[1.0 if i == j else 0.0 for j in range(4)] for i in range(4)]
+
+        class FaceModel:
+            def __init__(self):
+                self.calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def detect(self, picture):
+                self.calls += 1
+                # 若两个模型被串行调用，先到的这一侧会超时失败。
+                barrier.wait(timeout=5)
+                return SimpleNamespace(facial_transformation_matrixes=[identity])
+
+        class PoseModel:
+            def __init__(self):
+                self.calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def detect(self, picture):
+                self.calls += 1
+                barrier.wait(timeout=5)
+                return SimpleNamespace(pose_landmarks=[landmarks])
+
+        face_model, pose_model = FaceModel(), PoseModel()
+
+        class Landmarker:
+            def __init__(self, model):
+                self.model = model
+
+            def create_from_options(self, options):
+                return self.model
+
+        options = lambda **kwargs: SimpleNamespace(**kwargs)
+        fake_mp = SimpleNamespace(
+            ImageFormat=SimpleNamespace(SRGB="srgb"),
+            Image=lambda image_format, data: SimpleNamespace(image_format=image_format, data=data),
+            tasks=SimpleNamespace(
+                BaseOptions=options,
+                vision=SimpleNamespace(
+                    FaceLandmarkerOptions=options,
+                    PoseLandmarkerOptions=options,
+                    FaceLandmarker=Landmarker(face_model),
+                    PoseLandmarker=Landmarker(pose_model),
+                ),
+            ),
+        )
+
+        class Frame:
+            def __init__(self, t):
+                self.time = t
+
+            def to_ndarray(self, format=None):
+                return "rgb-bytes"
+
+        class Stream:
+            def __init__(self):
+                self.streams = SimpleNamespace(video=[object()])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def decode(self, video=0):
+                return [Frame(0.0), Frame(1.0), Frame(2.0)]
+
+        fake_av = SimpleNamespace(open=Mock(return_value=Stream()))
+        with patch.dict(sys.modules, {"av": fake_av, "mediapipe": fake_mp}):
+            result = screening.run("fake.webm")
+        # 两模型都在线程池中被调用，且每帧结果与 frame_state 直接计算一致。
+        self.assertEqual(face_model.calls, 3)
+        self.assertEqual(pose_model.calls, 3)
+        state = screening.frame_state([landmarks], [identity])
+        self.assertEqual(result["samples"], 3)
+        self.assertEqual(result["to"], 2000)
+        self.assertEqual(result["multi"], 0)
+        self.assertEqual(result["pose"], True)
+        self.assertEqual(result["ranges"], screening.ranges([(0, state), (1000, state), (2000, state)])[:40])
+
+    def test_provider_store_separates_purposes_and_never_returns_secrets(self):
+        from providers import ProviderStore
+
+        with tempfile.TemporaryDirectory() as tmp, patch("providers.public_address", return_value=True):
+            store = ProviderStore(Path(tmp) / "providers.json")
+            saved = store.save(
+                {
+                    "preset": "moonshot",
+                    "key": "secret-not-for-browser",
+                    "use_training": True,
+                    "use_research": True,
+                }
+            )
+            self.assertNotIn("key", saved)
+            self.assertNotIn("key", store.state()["saved"][0])
+            self.assertEqual(store.active("training")["model"], "kimi-k3.2-flash")
+            self.assertEqual(store.active("research")["id"], "moonshot")
+            store.select("local", "training")
+            self.assertIsNone(store.read()["active"]["training"])
+            self.assertEqual(store.active("research")["id"], "moonshot")
+            raw = store.path.read_text(encoding="utf-8")
+            self.assertIn("secret-not-for-browser", raw)
+            store.delete("moonshot")
+            self.assertIsNone(store.active("research"))
 
     def test_material_extraction_order(self):
         from slides import document
@@ -299,14 +548,11 @@ class StudioCase(unittest.TestCase):
 
         sent = {}
 
-        class FakeOpener:
-            def open(self, req, timeout=60):
-                sent["body"] = json.loads(req.data.decode("utf-8"))
-                wrapped = '```json\n{"summary": "表现稳健", "findings": []}\n```'
-                payload = json.dumps({"choices": [{"message": {"content": wrapped}}]}, ensure_ascii=False)
-                return io.BytesIO(payload.encode("utf-8"))
+        def fake_chat(connection, messages, *, json_mode=False, timeout=60):
+            sent.update(connection=connection, messages=messages, json_mode=json_mode)
+            return '```json\n{"summary": "表现稳健", "findings": []}\n```'
 
-        with patch("server.urllib.request.build_opener", return_value=FakeOpener()):
+        with patch("server.chat_completion", side_effect=fake_chat):
             result = server.infer(
                 "analyst",
                 {
@@ -321,7 +567,8 @@ class StudioCase(unittest.TestCase):
                 },
             )
         self.assertEqual(result, {"summary": "表现稳健", "findings": []})
-        system_prompt = sent["body"]["messages"][0]["content"]
+        self.assertTrue(sent["json_mode"])
+        system_prompt = sent["messages"][0]["content"]
         expected_suffix = "\n只返回符合以下结构的 JSON：" + json.dumps(
             server.schemas["analyst"], ensure_ascii=False
         )

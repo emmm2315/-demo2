@@ -90,7 +90,7 @@ function brief(job) {
  </section></main></html>`
 }
 
-export function researchLab({ scope, material, apply, actionLabel, example, accent, mark, restoreQuotes }) {
+export function researchLab({ scope, material, apply, actionLabel, example, accent, mark, restoreQuotes, configure, presetGoal }) {
   const box = document.createElement('dialog')
   box.id = 'research-lab'
   box.setAttribute('aria-labelledby', 'lab-title')
@@ -129,7 +129,7 @@ export function researchLab({ scope, material, apply, actionLabel, example, acce
   function shell() {
     box.innerHTML = `<div class="lab-head"><div class="lab-row"><span class="lab-glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M6 10h2l2-3 2 6 2-3"/></svg></span>
     <h2 id="lab-title">自主研究</h2></div>
-    <div class="lab-row">${btn('new', '新研究', 'quiet')}${btn('history', '历史', 'quiet')}${btn('close', '×', 'close')}</div></div>
+    <div class="lab-row">${configure ? btn('configure', '模型与云服务', 'quiet') : ''}${btn('new', '新研究', 'quiet')}${btn('history', '历史', 'quiet')}${btn('close', '×', 'close')}</div></div>
    <div id="lab-error" role="status"></div><div class="lab-body"></div>`
     $('.close').setAttribute('aria-label', '关闭研究面板')
   }
@@ -143,23 +143,29 @@ export function researchLab({ scope, material, apply, actionLabel, example, acce
    <span class="lab-kicker">${escape(info.name || '本机研究服务')}</span>
    <h3>你希望研究什么？</h3>
    <p>从当前材料出发，自己寻找来源、跟进新线索，再把可核对的发现带回来。</p>
+   ${presetGoal ? `<div class="lab-template"><div><b>从软创往年问答开始</b><small>云端模型先把任务拆成检索角度，再向 Watch 下发公开来源与变化信号。</small></div>${btn('preset', '使用此任务模板', 'quiet')}</div>` : ''}
    <label>研究目标<textarea id="research-goal" rows="4" maxlength="800" placeholder="${escape(example)}">${escape(goal)}</textarea></label>
    <details class="lab-proj"><summary>${value.length ? '当前材料 · ' + value.length + ' 字，展开核对' : '请先返回页面添加材料'}</summary>
    <p>${escape(value.length > 26000 ? value.slice(0, 18000) + '\n[…中间省略…]\n' + value.slice(-8000) : value)}</p></details>
    <div class="lab-route">${['自主搜索', '提取证据', '二次检索', '核对及应用'].map((v, i) => `<span>0${i + 1}　${v}</span>`).join('')}</div>
    <small>启动后向配置的模型提交目标、材料（最多 26000 字）与公开证据，使用公开搜索。请先移除敏感内容。${info.media ? '音频在本地转录，公开视频抽帧交给研究模型分析。' : '当前可读取公开文本、PDF 与字幕。'}研究会消耗模型额度，记录保存在本机。关闭面板后仍运行，通常需要几分钟。</small>
-   ${info.available ? '' : '<p>请先登录本机 Codex CLI，或按说明配置研究模型。</p>'}
-   <div class="lab-row lab-end">${btn('close', '返回材料', 'quiet')}<button id="launch" data-lab="run" class="solid" ${value.length < 10 || !info.available ? 'disabled' : ''}>${parent ? '继续研究' : '开始自主研究'}</button></div></div>`
+   ${info.available ? '' : `<p>尚未配置研究与 Watch 模型。${configure ? btn('configure', '立即配置云端 API', 'quiet') : '请登录 Codex CLI 或配置兼容接口。'}</p>`}
+   <div class="lab-row lab-end">${btn('close', '返回材料', 'quiet')}<button id="launch" data-lab="run" class="solid" ${value.length < 10 || !info.available ? 'disabled' : ''}>${parent ? '继续研究' : '启动云端研究与 Watch'}</button></div></div>`
     $('#research-goal').oninput = (e) => (cachedGoal = e.target.value)
     $('#research-goal').focus({ preventScroll: true })
     $('.lab-body').scrollTop = 0
   }
   function watchList() {
     const rows = job.watches || []
+    const policy = job.watch_policy || {}
+    const interval = Number(policy.interval_sec) || 21600
     return `<div class="lab-row lab-between"><b>后续观察</b>${rows.length ? btn('check', '检查变化', 'quiet') : ''}</div>
-   <p>页面更新、搜索出现新结果时标记变化。网络失败会保留上一次可用的基线。</p>
+   <p>云端模型负责理解目标并生成观察信号；本机服务执行公开检索与变化检查。默认复查不消耗模型额度，网络失败会保留上一次可用基线。</p>
    ${rows.length ? `<label class="lab-track"><input type="checkbox" id="lab-enable" ${sessionStorage.getItem(optIn()) === job.id ? 'checked' : ''}>切回当前页面时复查（至少间隔 30 分钟，只读公开来源）</label>` : ''}
-   ${rows.length ? `<label class="lab-track"><input type="checkbox" id="lab-triage" ${sessionStorage.getItem(optIn() + '-review') === job.id ? 'checked' : ''}>有变化时，调用一次模型筛选值得追查的线索</label>` : ''}
+   ${rows.length ? `<label class="lab-track"><input type="checkbox" id="lab-auto-watch" ${policy.enabled ? 'checked' : ''}>自动后台巡检（零 Token）</label>
+   <label class="lab-track">巡检间隔　<select id="lab-watch-interval"><option value="21600" ${interval === 21600 ? 'selected' : ''}>6 小时</option><option value="43200" ${interval === 43200 ? 'selected' : ''}>12 小时</option><option value="86400" ${interval === 86400 ? 'selected' : ''}>24 小时</option></select></label>
+   <label class="lab-track"><input type="checkbox" id="lab-triage" ${policy.auto_triage ? 'checked' : ''}>有变化时自动调一次模型筛选线索</label>
+   <small>${policy.enabled && policy.next_check_at ? `下次巡检　${fmt(policy.next_check_at)}` : '后台巡检已关闭'}${policy.unread_changes ? `　·　未读变化 ${policy.unread_changes} 项` : ''}</small>` : ''}
    ${(job.leads || []).map((v, i) => `<div class="lab-item"><b>${link(v.url, v.quote)}</b><p>${escape(v.why)}</p>${btn('lead', '沿线索继续', 'quiet', i)}</div>`).join('')}
    ${job.checked ? `<small>上次复查　${fmt(job.checked)}</small>` : ''}
    ${rows
@@ -237,7 +243,8 @@ export function researchLab({ scope, material, apply, actionLabel, example, acce
       pos = body.scrollTop
     body.innerHTML = `<div class="lab-row lab-between"><span class="lab-kicker ${running ? 'pulse' : ''}">${states[job.state]}　·　${fmt(job.created)}</span>
      <div class="lab-row">${running ? btn('stop', '停止', 'quiet') : btn('follow', '调整目标', 'quiet') + btn('export', '原始记录', 'quiet') + (job.findings?.length ? btn('brief', '导出简报', 'solid') : '')}</div></div>
-     <p class="lab-goal">${escape(job.goal)}</p>${summary}
+     <p class="lab-goal">${escape(job.goal)}</p><small>${escape(job.provider_name || job.provider || '研究与 Watch 模型')}</small>${summary}
+     ${job.brief ? `<div class="lab-understanding"><small>模型任务理解</small><p>${escape(job.brief)}</p></div>` : ''}
      ${job.message ? `<p class="lab-status">${escape(job.message)}</p>` : ''}
      ${
        running
@@ -259,11 +266,24 @@ export function researchLab({ scope, material, apply, actionLabel, example, acce
         if (e.target.checked) sessionStorage.setItem(optIn(), job.id)
         else sessionStorage.removeItem(optIn())
       }
-    if ($('#lab-triage'))
-      $('#lab-triage').onchange = (e) => {
-        if (e.target.checked) sessionStorage.setItem(optIn() + '-review', job.id)
-        else sessionStorage.removeItem(optIn() + '-review')
+    const saveWatchPolicy = async () => {
+      try {
+        const result = await api('watch_policy', {
+          id: job.id,
+          enabled: $('#lab-auto-watch').checked,
+          interval_sec: Number($('#lab-watch-interval').value),
+          auto_triage: $('#lab-triage').checked,
+        })
+        job.watch_policy = result.watch_policy
+        renderJob()
+      } catch (err) {
+        warning(err.message)
+        renderJob()
       }
+    }
+    if ($('#lab-auto-watch')) $('#lab-auto-watch').onchange = saveWatchPolicy
+    if ($('#lab-watch-interval')) $('#lab-watch-interval').onchange = saveWatchPolicy
+    if ($('#lab-triage')) $('#lab-triage').onchange = saveWatchPolicy
   }
 
   async function load(id, seq = ++version) {
@@ -321,7 +341,7 @@ export function researchLab({ scope, material, apply, actionLabel, example, acce
   }
   async function recheck() {
     const id = job.id
-    await api('check', { id, review: sessionStorage.getItem(optIn() + '-review') === id })
+    await api('check', { id, review: Boolean(job.watch_policy?.auto_triage) })
     lastChecked = Date.now()
     tab = 'watch'
     job = null
@@ -334,6 +354,18 @@ export function researchLab({ scope, material, apply, actionLabel, example, acce
     const { lab: action, key } = b.dataset
     if (action === 'close') {
       box.close()
+      return
+    }
+    if (action === 'configure') {
+      box.close()
+      configure?.()
+      return
+    }
+    if (action === 'preset') {
+      cachedGoal = presetGoal || ''
+      $('#research-goal').value = cachedGoal
+      $('#research-goal').focus()
+      warning('已填入任务模板，可按本届赛事名称调整后再启动。')
       return
     }
     if (busy) return
