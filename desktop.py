@@ -244,6 +244,22 @@ def make_tray_icon():
     return image
 
 
+def app_icon():
+    """Icon for the window and taskbar. The package ships app.ico next to the
+    launcher; without it pywebview falls back to the pythonw.exe logo."""
+    for candidate in (paths.APP_ROOT / "app.ico", paths.APP_ROOT.parent / "app.ico"):
+        if candidate.is_file():
+            return candidate
+    target = paths.data_home() / "app.ico"
+    if not target.is_file():
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            make_tray_icon().save(target, format="ICO", sizes=[(16, 16), (32, 32), (48, 48)])
+        except (OSError, ValueError):
+            return None
+    return target
+
+
 def _check(port):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(f"http://127.0.0.1:{port}/capabilities", timeout=10) as response:
@@ -290,14 +306,7 @@ def _main(argv=None):
     tray_thread = None
     wake = None
     try:
-        httpd, thread, url, actual_port = start_backend(port=args.port)
-        if args.port is None and actual_port != 18765:
-            show_message(
-                "答练端口已变更",
-                f"端口 18765 已被占用（可能已运行网页版 start.bat），本次改用端口 {actual_port}。\n"
-                "由于本地项目按端口隔离存储，原有项目暂不会显示；"
-                "关闭占用程序后重启答练即可恢复。",
-            )
+        httpd, thread, url, _ = start_backend(port=args.port)
 
         import webview
 
@@ -361,10 +370,12 @@ def _main(argv=None):
             )
             tray_thread.start()
 
+        icon_path = app_icon()
         webview.start(
             gui="edgechromium",
             private_mode=False,
             storage_path=str(paths.data_home() / "webview2"),
+            **({"icon": str(icon_path)} if icon_path else {}),
         )
         return 0
     finally:

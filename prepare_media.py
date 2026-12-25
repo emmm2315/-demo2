@@ -1,8 +1,10 @@
 """Explicit opt-in installer for the optional local CPU speech model."""
 
 import os
+import re
 import subprocess
 import sys
+import time
 import urllib.request
 
 import paths
@@ -41,15 +43,29 @@ if __name__ == "__main__":
             download_root=str(folder / "models"),
         )
 
-    try:
-        load_model()
-    except Exception:
+    def switch_to_mirror():
         if os.environ.get("HF_ENDPOINT"):
-            raise
+            return False
         os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
         import huggingface_hub.constants as hf_constants
 
-        hf_constants.HF_ENDPOINT = os.environ["HF_ENDPOINT"]
-        hf_constants.ENDPOINT = os.environ["HF_ENDPOINT"]
-        load_model()
+        hf_constants.HF_ENDPOINT = hf_constants.ENDPOINT = os.environ["HF_ENDPOINT"]
+        return True
+
+    retries = 3
+    for attempt in range(1, retries + 2):
+        try:
+            load_model()
+            break
+        except Exception as exc:  # noqa: BLE001 - Hub, mirror and pip raise different network errors
+            if attempt == 1 and switch_to_mirror():
+                print("默认模型源连不上，改用镜像 hf-mirror.com 重试。", flush=True)
+            elif attempt <= retries:
+                # Both hosts now and then answer 429 or time out; the next try usually gets through.
+                retry_after = re.search(r"Retry after (\d+) seconds", str(exc))
+                wait = min(90, max(10, int(retry_after[1]) + 2)) if retry_after else 20
+                print(f"模型下载未完成，{wait} 秒后重试。", flush=True)
+                time.sleep(wait)
+            else:
+                raise
     print("本地语音模型加载成功。公开播放器取样还需要 Microsoft Edge。")

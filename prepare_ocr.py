@@ -1,6 +1,5 @@
 """Install and initialize the local RapidOCR runtime."""
 
-import os
 import subprocess
 import sys
 
@@ -15,17 +14,16 @@ def install(package, module):
         [sys.executable, "-m", "pip", "install", "--target", str(OCR), package],
         cwd=str(ROOT),
     )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(OCR) + os.pathsep + env.get("PYTHONPATH", "")
+    # The packaged interpreter is isolated and ignores PYTHONPATH, so the child adds the folder itself.
     subprocess.check_call(
         [
             sys.executable,
             "-B",
             "-c",
-            f"from {module} import RapidOCR; RapidOCR(); print('RapidOCR ready')",
+            f"import sys; sys.path.insert(0, {str(OCR)!r}); from {module} import RapidOCR; "
+            "RapidOCR(); print('RapidOCR ready')",
         ],
         cwd=str(ROOT),
-        env=env,
     )
 
 

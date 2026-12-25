@@ -216,7 +216,10 @@ def _converter():
 
 def transcribe(data):
     if not ready():
-        raise StateError("本机语音模型尚未安装。请在设备检查页点击“安装本机语音识别”，或运行 python prepare_media.py。" + install_detail)
+        raise StateError(
+            "本机语音模型尚未安装。请在设备检查页点击“安装本机语音识别”，或运行 python prepare_media.py。"
+            + (f"\n{ASR_INSTALL['error']}" if ASR_INSTALL["error"] else "")
+        )
     if len(data) < 45 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise StateError("音频格式无效，请重新录一次回答。")
     with tempfile.TemporaryDirectory(prefix="dal-voice-") as tmp:
@@ -289,9 +292,9 @@ def start_asr_install():
                 if code == 0 and ready():
                     ASR_INSTALL.update(stage="本机语音识别已就绪", error="")
                 else:
-                    ASR_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python prepare_media.py。" + install_detail)
+                    ASR_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试。" + install_detail)
             except Exception:  # noqa: BLE001 - report safe summary
-                ASR_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python prepare_media.py。" + install_detail)
+                ASR_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试。" + install_detail)
             finally:
                 ASR_INSTALL["installing"] = False
 
@@ -431,9 +434,9 @@ def start_vision_install():
                 if proc.returncode == 0 and has_vision():
                     VISION_INSTALL.update(stage="端侧姿态识别已就绪", error="")
                 else:
-                    VISION_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python -B prepare_vision.py。" + install_detail)
+                    VISION_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试。" + install_detail)
             except Exception:  # noqa: BLE001 - report safe summary
-                VISION_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python -B prepare_vision.py。" + install_detail)
+                VISION_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试。" + install_detail)
             finally:
                 VISION_INSTALL["installing"] = False
 
@@ -479,9 +482,9 @@ def start_ocr_install():
                 if proc.returncode == 0 and has_ocr():
                     OCR_INSTALL.update(stage="端侧 OCR 已就绪", error="")
                 else:
-                    OCR_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python -B prepare_ocr.py。" + install_detail)
+                    OCR_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试。" + install_detail)
             except Exception:  # noqa: BLE001 - report safe summary
-                OCR_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python -B prepare_ocr.py。" + install_detail)
+                OCR_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试。" + install_detail)
             finally:
                 OCR_INSTALL["installing"] = False
 

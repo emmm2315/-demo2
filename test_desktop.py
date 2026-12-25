@@ -88,6 +88,21 @@ class DesktopCase(unittest.TestCase):
         finally:
             listener.close()
 
+    def test_app_icon_prefers_the_shipped_file_and_otherwise_draws_one(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temp:
+            root, home = Path(temp) / "app", Path(temp) / "home"
+            root.mkdir()
+            with patch.dict("os.environ", {"DAL_HOME": str(home)}), patch.object(paths, "APP_ROOT", root):
+                drawn = desktop.app_icon()
+                self.assertEqual(drawn, home / "app.ico")
+                with Image.open(drawn) as image:
+                    self.assertEqual(image.format, "ICO")
+                self.assertEqual(desktop.app_icon(), drawn)
+                (Path(temp) / "app.ico").write_bytes(b"shipped")
+                self.assertEqual(desktop.app_icon(), Path(temp) / "app.ico")
+
     def test_ocr_adds_engine_path_before_importing_numpy(self):
         with tempfile.TemporaryDirectory() as temp:
             with patch.dict("os.environ", {"DAL_HOME": temp}):

@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent / ".deps"))
 
 import booth
+import prepare_ocr
 import server
 from booth import StateError, Studio
 from screening import face_angles, frame_state, pose_state, ranges
@@ -878,6 +879,27 @@ class StudioCase(unittest.TestCase):
         self.assertEqual(rows[3], {"at": 3.0, "end": 4.0, "text": "旧格式"})
         self.assertNotIn("conf", rows[4])
         self.assertNotIn("conf", rows[4]["pieces"][0])
+
+    def test_transcribe_without_model_says_how_to_install(self):
+        with patch.object(booth, "ready", return_value=False), patch.dict(
+            booth.ASR_INSTALL, {"error": "安装未完成，请检查网络"}
+        ):
+            with self.assertRaises(StateError) as raised:
+                booth.transcribe(b"RIFF" + bytes(36) + b"WAVE")
+        self.assertIn("安装本机语音识别", str(raised.exception))
+        self.assertIn("安装未完成，请检查网络", str(raised.exception))
+
+    def test_ocr_self_check_adds_the_engine_folder_inside_the_child(self):
+        commands = []
+        with patch.object(
+            prepare_ocr.subprocess,
+            "check_call",
+            side_effect=lambda command, **options: commands.append((command, options)),
+        ):
+            prepare_ocr.install("rapidocr-onnxruntime", "rapidocr_onnxruntime")
+        check, options = commands[1]
+        self.assertIn("sys.path.insert", check[-1])
+        self.assertNotIn("env", options)
 
 
 if __name__ == "__main__":
