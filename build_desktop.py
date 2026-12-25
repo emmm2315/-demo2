@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,8 +31,16 @@ def _download_embed(version):
     return target
 
 
+def _download_get_pip():
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    target = CACHE_DIR / "get-pip.py"
+    if not target.exists():
+        urllib.request.urlretrieve("https://bootstrap.pypa.io/get-pip.py", target)
+    return target
+
+
 def _patch_pth_content(text: str) -> str:
-    required = ("../../app", "../../app/.deps")
+    required = ("Lib\\site-packages", "../../app", "../../app/.deps", "import site")
     seen = set()
     lines = []
     for original in text.splitlines():
@@ -182,6 +191,18 @@ internal static class Launcher
                     process.WaitForExit();
                     return process.ExitCode;
                 }
+                if (process.WaitForExit(1500) && process.ExitCode != 0)
+                {
+                    string logPath = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "DalStudio", "logs", "desktop.log");
+                    MessageBox.Show(
+                        "答练启动失败，Python 进程已异常退出（代码 " + process.ExitCode + "）。\n" +
+                        "请查看日志：" + logPath + "\n" +
+                        "或检查系统是否已安装 Edge WebView2 Runtime。",
+                        "答练启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return process.ExitCode;
+                }
             }
             return 0;
         }
@@ -220,7 +241,7 @@ def compile_launcher(target_exe: Path, icon_path: Path | None = None):
     return target_exe
 
 
-def generate_inno_script(target: Path, version="3.2.0"):
+def generate_inno_script(target: Path, version="0.1.1"):
     content = f'''#define MyAppVersion "{version}"
 
 [Setup]
@@ -235,11 +256,11 @@ Compression=lzma2
 SolidCompression=yes
 
 [Files]
-Source: "DaLian.exe"; DestDir: "{{app}}"; Flags: ignoreversion
-Source: "app.ico"; DestDir: "{{app}}"; Flags: ignoreversion
-Source: "app\\*"; DestDir: "{{app}}\\app"; Flags: recursesubdirs createallsubdirs
-Source: "runtime\\*"; DestDir: "{{app}}\\runtime"; Flags: recursesubdirs createallsubdirs
-Source: "使用说明.txt"; DestDir: "{{app}}"; Flags: ignoreversion
+Source: "DaLian\\DaLian.exe"; DestDir: "{{app}}"; Flags: ignoreversion
+Source: "DaLian\\app.ico"; DestDir: "{{app}}"; Flags: ignoreversion
+Source: "DaLian\\app\\*"; DestDir: "{{app}}\\app"; Flags: recursesubdirs createallsubdirs
+Source: "DaLian\\runtime\\*"; DestDir: "{{app}}\\runtime"; Flags: recursesubdirs createallsubdirs
+Source: "DaLian\\使用说明.txt"; DestDir: "{{app}}"; Flags: ignoreversion
 
 [Icons]
 Name: "{{autodesktop}}\\DaLian"; Filename: "{{app}}\\DaLian.exe"
@@ -248,6 +269,38 @@ Name: "{{group}}\\DaLian"; Filename: "{{app}}\\DaLian.exe"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8-sig")
     return target
+
+
+def _dist_info_identity(path: Path):
+    stem = path.name[: -len(".dist-info")]
+    name, separator, version = stem.rpartition("-")
+    if not separator:
+        return None
+    normalized_name = re.sub(r"[-_.]+", "-", name).lower()
+    version_key = tuple(
+        (0, int(part)) if part.isdigit() else (1, part.lower())
+        for part in re.findall(r"\d+|[A-Za-z]+", version)
+    )
+    return normalized_name, version_key
+
+
+def _clean_duplicate_dist_infos(deps_dir: Path):
+    packages = {}
+    for path in deps_dir.glob("*.dist-info"):
+        identity = _dist_info_identity(path)
+        if identity is not None:
+            packages.setdefault(identity[0], []).append((identity[1], path))
+    for candidates in packages.values():
+        if len(candidates) < 2:
+            continue
+        newest = max(candidates, key=lambda candidate: candidate[0])[1]
+        for _, path in candidates:
+            if path == newest:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
 
 
 def _copy_app(output_dir: Path):
@@ -264,9 +317,12 @@ def _copy_app(output_dir: Path):
         shutil.copytree(
             deps,
             app_dir / ".deps",
-            ignore=shutil.ignore_patterns("playwright", "greenlet", "__pycache__"),
+            ignore=shutil.ignore_patterns(
+                "playwright*", "greenlet*", "pyee*", "__pycache__"
+            ),
             dirs_exist_ok=True,
         )
+        _clean_duplicate_dist_infos(app_dir / ".deps")
 
 
 def build(output_dir: Path, *, skip_embed_download=False, python_version=DEFAULT_PYTHON_VERSION):
@@ -288,6 +344,16 @@ def build(output_dir: Path, *, skip_embed_download=False, python_version=DEFAULT
                 _patch_pth_content(pth.read_text(encoding="utf-8-sig")),
                 encoding="utf-8",
             )
+        if not skip_embed_download:
+            get_pip = _download_get_pip()
+            subprocess.run(
+                [
+                    str(runtime / "python.exe"),
+                    str(get_pip),
+                    "--no-warn-script-location",
+                ],
+                check=True,
+            )
     elif skip_embed_download:
         print(f"已跳过嵌入式 Python 下载，缓存不存在：{archive}")
 
@@ -295,13 +361,20 @@ def build(output_dir: Path, *, skip_embed_download=False, python_version=DEFAULT
     icon = make_ico(output_dir / "app.ico")
     compile_launcher(output_dir / "DaLian.exe", icon)
     (output_dir / "使用说明.txt").write_text(
-        "答练 3.2.0 绿色便携版\n\n"
-        "双击 DaLian.exe 启动。关闭主窗口后仍会保留后台巡检；在系统托盘选择“彻底退出”即可完全关闭。\n"
+        "答练 v0.1.1 绿色便携版\n\n"
+        "双击 DaLian.exe 启动。首次运行可能触发 Windows SmartScreen 警告，"
+        "请点“更多信息”→“仍要运行”。\n"
+        "本应用依赖 Windows 10/11 的 Edge WebView2 Runtime；若系统未安装，请先安装该运行时。\n"
+        "语音、姿态与 OCR 引擎可在应用内按需一键下载，安装位置为 "
+        "%LOCALAPPDATA%\\DalStudio\\engines\\。\n"
+        "点关闭会将窗口最小化到系统托盘并保持后台 Watch 运行；双击桌面图标会直接唤回原窗口，"
+        "不会另开浏览器。在托盘选择“彻底退出”即可完全关闭。\n"
         "项目与录音录像等数据保存在当前用户的 DalStudio 数据目录，更新便携包不会清除这些数据。\n"
+        "启动或运行日志位于 %LOCALAPPDATA%\\DalStudio\\logs\\desktop.log。\n"
         "命令行执行 DaLian.exe --check 可进行无界面自检。\n",
         encoding="utf-8-sig",
     )
-    generate_inno_script(output_dir / "installer.iss")
+    generate_inno_script(output_dir.parent / "installer.iss")
     return output_dir
 
 

@@ -216,7 +216,7 @@ def _converter():
 
 def transcribe(data):
     if not ready():
-        raise StateError("本机语音模型尚未安装。请在设备检查页点击“安装本机语音识别”，或运行 python prepare_media.py。")
+        raise StateError("本机语音模型尚未安装。请在设备检查页点击“安装本机语音识别”，或运行 python prepare_media.py。" + install_detail)
     if len(data) < 45 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise StateError("音频格式无效，请重新录一次回答。")
     with tempfile.TemporaryDirectory(prefix="dal-voice-") as tmp:
@@ -255,6 +255,8 @@ def start_asr_install():
         ASR_INSTALL.update(installing=True, stage="正在下载并安装语音组件（约 200 MB）…", error="")
 
         def work():
+            last_line = ""
+            install_detail = ""
             try:
                 env = {
                     **os.environ,
@@ -275,17 +277,21 @@ def start_asr_install():
                 )
                 for line in proc.stdout:
                     line = line.strip()
+                    if line:
+                        last_line = line[-240:]
                     if "Downloading" in line:
                         ASR_INSTALL["stage"] = "正在下载依赖与 Whisper 模型…"
                     elif "本地语音模型加载成功" in line:
                         ASR_INSTALL["stage"] = "正在完成配置…"
                 code = proc.wait(timeout=1200)
+                if last_line:
+                    install_detail = f"\n错误摘要：{last_line}"
                 if code == 0 and ready():
                     ASR_INSTALL.update(stage="本机语音识别已就绪", error="")
                 else:
-                    ASR_INSTALL.update(stage="", error="安装未完成，请检查网络后重试，或手动运行 python prepare_media.py。")
+                    ASR_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python prepare_media.py。" + install_detail)
             except Exception:  # noqa: BLE001 - report safe summary
-                ASR_INSTALL.update(stage="", error="安装超时或失败，请检查网络后重试，或手动运行 python prepare_media.py。")
+                ASR_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python prepare_media.py。" + install_detail)
             finally:
                 ASR_INSTALL["installing"] = False
 
@@ -406,21 +412,28 @@ def start_vision_install():
         VISION_INSTALL.update(installing=True, stage="正在安装本机人脸与人体姿态组件…", error="")
 
         def work():
+            install_detail = ""
             try:
                 proc = subprocess.Popen(
                     [sys.executable, "-B", str(ROOT / "prepare_vision.py")],
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     cwd=str(ROOT),
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
-                code = proc.wait(timeout=1200)
-                if code == 0 and has_vision():
+                _, diagnostics = proc.communicate(timeout=1200)
+                lines = [line.strip() for line in (diagnostics or "").splitlines() if line.strip()]
+                if lines:
+                    install_detail = f"\n错误摘要：{lines[-1][-240:]}"
+                if proc.returncode == 0 and has_vision():
                     VISION_INSTALL.update(stage="端侧姿态识别已就绪", error="")
                 else:
-                    VISION_INSTALL.update(stage="", error="安装未完成，请检查网络后重试，或手动运行 python -B prepare_vision.py。")
+                    VISION_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python -B prepare_vision.py。" + install_detail)
             except Exception:  # noqa: BLE001 - report safe summary
-                VISION_INSTALL.update(stage="", error="安装超时或失败，请检查网络后重试，或手动运行 python -B prepare_vision.py。")
+                VISION_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python -B prepare_vision.py。" + install_detail)
             finally:
                 VISION_INSTALL["installing"] = False
 
@@ -447,21 +460,28 @@ def start_ocr_install():
         OCR_INSTALL.update(installing=True, stage="正在安装本机图片文字识别组件…", error="")
 
         def work():
+            install_detail = ""
             try:
                 proc = subprocess.Popen(
                     [sys.executable, "-B", str(ROOT / "prepare_ocr.py")],
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     cwd=str(ROOT),
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
-                code = proc.wait(timeout=1200)
-                if code == 0 and has_ocr():
+                _, diagnostics = proc.communicate(timeout=1200)
+                lines = [line.strip() for line in (diagnostics or "").splitlines() if line.strip()]
+                if lines:
+                    install_detail = f"\n错误摘要：{lines[-1][-240:]}"
+                if proc.returncode == 0 and has_ocr():
                     OCR_INSTALL.update(stage="端侧 OCR 已就绪", error="")
                 else:
-                    OCR_INSTALL.update(stage="", error="安装未完成，请检查网络后重试，或手动运行 python -B prepare_ocr.py。")
+                    OCR_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python -B prepare_ocr.py。" + install_detail)
             except Exception:  # noqa: BLE001 - report safe summary
-                OCR_INSTALL.update(stage="", error="安装超时或失败，请检查网络后重试，或手动运行 python -B prepare_ocr.py。")
+                OCR_INSTALL.update(stage="", error="安装超时或失败，请检查网络或代理设置后在应用内重试，；便携版会在应用内自动执行 python -B prepare_ocr.py。" + install_detail)
             finally:
                 OCR_INSTALL["installing"] = False
 

@@ -33,5 +33,23 @@ if __name__ == "__main__":
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     from faster_whisper import WhisperModel
 
-    WhisperModel("base", device="cpu", compute_type="int8", download_root=str(folder / "models"))
+    def load_model():
+        return WhisperModel(
+            "Systran/faster-whisper-base",
+            device="cpu",
+            compute_type="int8",
+            download_root=str(folder / "models"),
+        )
+
+    try:
+        load_model()
+    except Exception:
+        if os.environ.get("HF_ENDPOINT"):
+            raise
+        os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+        import huggingface_hub.constants as hf_constants
+
+        hf_constants.HF_ENDPOINT = os.environ["HF_ENDPOINT"]
+        hf_constants.ENDPOINT = os.environ["HF_ENDPOINT"]
+        load_model()
     print("本地语音模型加载成功。公开播放器取样还需要 Microsoft Edge。")

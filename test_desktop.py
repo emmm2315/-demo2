@@ -1,11 +1,16 @@
+import json
 import socket
+import sys
 import tempfile
+import threading
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import build_desktop
 import desktop
+import ocr
 import paths
 
 
@@ -33,7 +38,7 @@ class DesktopCase(unittest.TestCase):
                 with patch.object(desktop, "start_backend", side_effect=record_start):
                     result = desktop.main(["--check"])
         self.assertEqual(result, 0)
-        httpd, thread, _ = started["backend"]
+        httpd, thread, _, _ = started["backend"]
         self.assertFalse(thread.is_alive())
         self.assertEqual(httpd.fileno(), -1)
 
@@ -43,6 +48,7 @@ class DesktopCase(unittest.TestCase):
             "../../app\n../../app\n../../app/.deps\n"
         )
         patched = build_desktop._patch_pth_content(original)
+        self.assertIn("Lib\\site-packages", patched.splitlines())
         self.assertIn("import site", patched.splitlines())
         self.assertNotIn("#import site", patched.splitlines())
         self.assertEqual(patched.splitlines().count("../../app"), 1)
@@ -51,6 +57,58 @@ class DesktopCase(unittest.TestCase):
         self.assertEqual(repeated.splitlines().count("import site"), 1)
         self.assertEqual(repeated.splitlines().count("../../app"), 1)
         self.assertEqual(repeated.splitlines().count("../../app/.deps"), 1)
+
+    def test_wake_existing_accepts_only_the_primary_token(self):
+        calls = []
+        awakened = threading.Event()
+
+        def wake_window():
+            calls.append("wake")
+            awakened.set()
+
+        listener = desktop.WakeListener(wake_window).start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                instance_file = Path(temp) / "desktop-instance.json"
+                instance_file.write_text(
+                    json.dumps(
+                        {
+                            "pid": 123,
+                            "url": "http://127.0.0.1:18765/",
+                            "wake_port": listener.wake_port,
+                            "wake_token": listener.wake_token,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertTrue(desktop.wake_existing(instance_file))
+                self.assertTrue(awakened.wait(2))
+                self.assertFalse(desktop.wake_existing(instance_file, token="wrong-token"))
+                self.assertEqual(calls, ["wake"])
+        finally:
+            listener.close()
+
+    def test_ocr_adds_engine_path_before_importing_numpy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.dict("os.environ", {"DAL_HOME": temp}):
+                engine_dir = str(paths.ocr_dir())
+                original_path = sys.path[:]
+                sys.path[:] = [entry for entry in sys.path if entry != engine_dir]
+                observed = []
+                real_import = __import__
+
+                def tracked_import(name, *args, **kwargs):
+                    if name == "numpy":
+                        observed.append(engine_dir in sys.path)
+                        return types.SimpleNamespace(asarray=lambda value: value)
+                    return real_import(name, *args, **kwargs)
+
+                try:
+                    with patch("builtins.__import__", side_effect=tracked_import):
+                        ocr.extract_text(b"not-an-image")
+                finally:
+                    sys.path[:] = original_path
+        self.assertEqual(observed, [True])
 
     def test_collect_app_files_excludes_tests_and_runtime_caches(self):
         files = build_desktop._collect_app_files(paths.APP_ROOT)

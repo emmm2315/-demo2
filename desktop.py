@@ -5,8 +5,13 @@ import os
 import socket
 import sys
 import threading
+import time
+import traceback
 import urllib.request
+import uuid
 import webbrowser
+from datetime import datetime
+from pathlib import Path
 
 import paths
 
@@ -19,6 +24,17 @@ import server
 
 
 MUTEX_NAME = r"Local\DalStudioDesktopInstance"
+
+
+def log_file() -> Path:
+    return paths.data_home() / "logs" / "desktop.log"
+
+
+def show_message(title, text, icon=0x30):
+    if os.name == "nt":
+        ctypes.windll.user32.MessageBoxW(None, str(text), str(title), icon)
+    else:
+        print(f"{title}: {text}", file=sys.stderr)
 
 
 def enable_dpi_awareness():
@@ -73,13 +89,21 @@ class SingleInstance:
         self.is_primary = error != 183
         return self.is_primary
 
-    def write(self, url):
+    def write(self, url, wake_port=None, wake_token=None):
         if not self.is_primary:
             return
         target = self.instance_file
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
-            json.dumps({"pid": os.getpid(), "url": url}, ensure_ascii=False),
+            json.dumps(
+                {
+                    "pid": os.getpid(),
+                    "url": url,
+                    "wake_port": wake_port,
+                    "wake_token": wake_token,
+                },
+                ensure_ascii=False,
+            ),
             encoding="utf-8",
         )
 
@@ -92,11 +116,10 @@ class SingleInstance:
         return url if isinstance(url, str) and url.startswith(("http://", "https://")) else None
 
     def activate_existing(self):
-        url = self.existing_url()
-        if url:
-            webbrowser.open(url)
-        else:
-            print("答练已在运行，请从系统托盘打开主窗口。")
+        if wake_existing(self.instance_file):
+            return True
+        print("答练已在运行，但暂时无法唤回原窗口，请从系统托盘打开主窗口。")
+        return False
 
     def close(self):
         if self.is_primary:
@@ -111,6 +134,76 @@ class SingleInstance:
             self.handle = None
 
 
+class WakeListener:
+    def __init__(self, callback, token=None):
+        self.callback = callback
+        self.wake_token = token or uuid.uuid4().hex
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.socket.bind(("127.0.0.1", 0))
+        self.socket.listen(8)
+        self.socket.settimeout(0.2)
+        self.wake_port = self.socket.getsockname()[1]
+        self.thread = threading.Thread(
+            target=self._serve,
+            name="dalian-desktop-wake",
+            daemon=True,
+        )
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def _serve(self):
+        while True:
+            try:
+                connection, _ = self.socket.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            with connection:
+                connection.settimeout(2)
+                response = b"DENIED\n"
+                try:
+                    payload = json.loads(connection.recv(4096).decode("utf-8"))
+                    accepted = (
+                        isinstance(payload, dict)
+                        and payload.get("token") == self.wake_token
+                    )
+                    if accepted:
+                        self.callback()
+                        response = b"OK\n"
+                except Exception:  # noqa: BLE001 - invalid wake requests must not stop the listener
+                    response = b"DENIED\n"
+                try:
+                    connection.sendall(response)
+                except OSError:
+                    pass
+
+    def close(self):
+        self.socket.close()
+        if self.thread.is_alive() and threading.current_thread() is not self.thread:
+            self.thread.join(timeout=2)
+
+
+def wake_existing(instance_file=None, *, token=None, timeout=2):
+    target = Path(instance_file) if instance_file is not None else paths.data_home() / "desktop-instance.json"
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        wake_port = payload["wake_port"]
+        wake_token = token if token is not None else payload["wake_token"]
+        if not isinstance(wake_port, int) or not 0 < wake_port <= 65535:
+            return False
+        if not isinstance(wake_token, str) or not wake_token:
+            return False
+        request = json.dumps({"token": wake_token}).encode("utf-8")
+        with socket.create_connection(("127.0.0.1", wake_port), timeout=timeout) as connection:
+            connection.sendall(request)
+            return connection.recv(1024).strip() == b"OK"
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def start_backend(host="127.0.0.1", port=None):
     selected = choose_port(host=host) if port is None else port
     httpd = server.ThreadingHTTPServer((host, selected), server.Handler)
@@ -121,7 +214,7 @@ def start_backend(host="127.0.0.1", port=None):
         daemon=True,
     )
     thread.start()
-    return httpd, thread, f"http://{host}:{actual_port}/"
+    return httpd, thread, f"http://{host}:{actual_port}/", actual_port
 
 
 def stop_backend(httpd):
@@ -161,7 +254,7 @@ def _check(port):
         raise RuntimeError("capabilities response is missing storage or profile")
 
 
-def main(argv=None):
+def _main(argv=None):
     parser = argparse.ArgumentParser(description="答练原生桌面应用")
     parser.add_argument("--check", action="store_true", help="启动后端并执行无界面自检")
     parser.add_argument("--no-tray", action="store_true", help="关闭窗口时直接退出")
@@ -169,7 +262,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.check:
-        httpd, thread, _ = start_backend(port=args.port)
+        httpd, thread, _, _ = start_backend(port=args.port)
         result = 0
         try:
             _check(httpd.server_address[1])
@@ -195,9 +288,16 @@ def main(argv=None):
     thread = None
     tray = None
     tray_thread = None
+    wake = None
     try:
-        httpd, thread, url = start_backend(port=args.port)
-        instance.write(url)
+        httpd, thread, url, actual_port = start_backend(port=args.port)
+        if args.port is None and actual_port != 18765:
+            show_message(
+                "答练端口已变更",
+                f"端口 18765 已被占用（可能已运行网页版 start.bat），本次改用端口 {actual_port}。\n"
+                "由于本地项目按端口隔离存储，原有项目暂不会显示；"
+                "关闭占用程序后重启答练即可恢复。",
+            )
 
         import webview
 
@@ -208,6 +308,18 @@ def main(argv=None):
             height=860,
             min_size=(1024, 680),
         )
+
+        def wake_window():
+            window.restore()
+            window.show()
+            window.on_top = True
+            try:
+                time.sleep(0.15)
+            finally:
+                window.on_top = False
+
+        wake = WakeListener(wake_window).start()
+        instance.write(url, wake.wake_port, wake.wake_token)
         exiting = {"requested": False}
         tray_enabled = not args.no_tray
 
@@ -256,6 +368,8 @@ def main(argv=None):
         )
         return 0
     finally:
+        if wake is not None:
+            wake.close()
         if tray is not None:
             tray.stop()
         if tray_thread is not None:
@@ -265,6 +379,30 @@ def main(argv=None):
         if thread is not None:
             thread.join(timeout=5)
         instance.close()
+
+
+def main(argv=None):
+    arguments = sys.argv[1:] if argv is None else argv
+    try:
+        return _main(arguments)
+    except Exception as exc:  # noqa: BLE001 - packaged startup must expose the cause and log path
+        target = log_file()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("a", encoding="utf-8") as stream:
+                stream.write(f"\n[{datetime.now().astimezone().isoformat(timespec='seconds')}]\n")
+                stream.write(traceback.format_exc())
+        except OSError as log_error:
+            print(f"无法写入桌面日志 {target}：{log_error}", file=sys.stderr)
+        if "--check" in arguments:
+            print(f"桌面自检失败：{exc}；日志：{target}", file=sys.stderr)
+        else:
+            show_message(
+                "答练启动失败",
+                f"答练未能正常启动：{exc}\n请查看日志：{target}",
+                icon=0x10,
+            )
+        return 1
 
 
 if __name__ == "__main__":

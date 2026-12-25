@@ -15,15 +15,19 @@ def available():
     return paths.ocr_ready_at(paths.ocr_dir())
 
 
+def _ensure_ocr_path():
+    engine_dir = str(paths.ocr_dir())
+    if engine_dir not in sys.path:
+        sys.path.insert(0, engine_dir)
+
+
 def _engine():
     global _ENGINE
     if _ENGINE is not None:
         return _ENGINE
     with _LOCK:
         if _ENGINE is None:
-            engine_dir = paths.ocr_dir()
-            if str(engine_dir) not in sys.path:
-                sys.path.insert(0, str(engine_dir))
+            _ensure_ocr_path()
             try:
                 from rapidocr_onnxruntime import RapidOCR
             except ImportError:
@@ -33,6 +37,7 @@ def _engine():
 
 
 def extract_text(image_source):
+    _ensure_ocr_path()
     try:
         if isinstance(image_source, str):
             if not image_source.startswith("data:image/") or ";base64," not in image_source:
