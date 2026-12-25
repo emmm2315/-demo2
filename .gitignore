@@ -8,3 +8,6 @@
 *.sqlite*
 *.jsonl
 __pycache__/
+dist/
+.build-cache/
+
