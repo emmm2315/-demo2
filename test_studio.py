@@ -13,12 +13,13 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / ".deps"))
 
 import booth
+import prepare_media
 import prepare_ocr
 import server
 from booth import StateError, Studio
@@ -900,6 +901,27 @@ class StudioCase(unittest.TestCase):
         check, options = commands[1]
         self.assertIn("sys.path.insert", check[-1])
         self.assertNotIn("env", options)
+
+    def test_mirror_switch_rewrites_the_frozen_download_template(self):
+        frozen = "https://huggingface.co/{repo_id}/resolve/{revision}/{filename}"
+        constants = SimpleNamespace(
+            ENDPOINT="https://huggingface.co",
+            HF_ENDPOINT="https://huggingface.co",
+            HUGGINGFACE_CO_URL_TEMPLATE=frozen,
+        )
+        hub = ModuleType("huggingface_hub")
+        hub.constants = constants
+        with patch.dict(sys.modules, {"huggingface_hub": hub, "huggingface_hub.constants": constants}):
+            with patch.dict(os.environ):
+                os.environ.pop("HF_ENDPOINT", None)
+                self.assertTrue(prepare_media.use_mirror())
+                self.assertEqual(os.environ["HF_ENDPOINT"], "https://hf-mirror.com")
+                self.assertEqual(constants.ENDPOINT, "https://hf-mirror.com")
+                self.assertEqual(
+                    constants.HUGGINGFACE_CO_URL_TEMPLATE,
+                    frozen.replace("huggingface.co", "hf-mirror.com"),
+                )
+                self.assertFalse(prepare_media.use_mirror())
 
 
 if __name__ == "__main__":

@@ -11,6 +11,22 @@ import paths
 
 root = paths.APP_ROOT
 folder = paths.engine_install_dir("media")
+
+
+def use_mirror():
+    """Point an already imported huggingface_hub at hf-mirror.com. Returns False when an
+    endpoint was configured explicitly."""
+    if os.environ.get("HF_ENDPOINT"):
+        return False
+    mirror = os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+    import huggingface_hub.constants as hf_constants
+
+    # The API endpoint is read when a request is made; the resolve-URL template is frozen at import.
+    hf_constants.HF_ENDPOINT = hf_constants.ENDPOINT = mirror
+    hf_constants.HUGGINGFACE_CO_URL_TEMPLATE = mirror + "/{repo_id}/resolve/{revision}/{filename}"
+    return True
+
+
 if __name__ == "__main__":
     for k, v in urllib.request.getproxies().items():
         if k in ("http", "https"):
@@ -43,22 +59,13 @@ if __name__ == "__main__":
             download_root=str(folder / "models"),
         )
 
-    def switch_to_mirror():
-        if os.environ.get("HF_ENDPOINT"):
-            return False
-        os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
-        import huggingface_hub.constants as hf_constants
-
-        hf_constants.HF_ENDPOINT = hf_constants.ENDPOINT = os.environ["HF_ENDPOINT"]
-        return True
-
     retries = 3
     for attempt in range(1, retries + 2):
         try:
             load_model()
             break
         except Exception as exc:  # noqa: BLE001 - Hub, mirror and pip raise different network errors
-            if attempt == 1 and switch_to_mirror():
+            if attempt == 1 and use_mirror():
                 print("默认模型源连不上，改用镜像 hf-mirror.com 重试。", flush=True)
             elif attempt <= retries:
                 # Both hosts now and then answer 429 or time out; the next try usually gets through.
