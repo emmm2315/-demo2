@@ -275,13 +275,20 @@ test('stats reports fast, steady and slow segment pace from voice samples', () =
     { from: 20000, to: 30000 },
     { from: 40000, to: 50000 },
   ]
-  const m = stats(acousticState(segments, [], voice))
+  const cues = segments.map((c) => ({ source: 'asr', segment: c.id, text: c.text, at: c.from }))
+  const m = stats(acousticState(segments, cues, voice))
   assert.deepEqual(m.segmentSpeeds, [
     { id: 'fast', at: 0, title: '开场', speed: 360, pace: 'fast' },
     { id: 'steady', at: 20000, title: '讲解', speed: 180, pace: 'steady' },
     { id: 'slow', at: 40000, title: '总结', speed: 90, pace: 'slow' },
   ])
   assert.deepEqual(m.paceAlerts, [m.segmentSpeeds[0], m.segmentSpeeds[2]])
-  const fallback = stats(acousticState([segments[1]], [], []))
-  assert.equal(fallback.segmentSpeeds[0].speed, 90)
+  assert.deepEqual(stats(acousticState(segments, cues, [])).segmentSpeeds, [])
+  assert.deepEqual(stats(acousticState(segments, [], voice)).segmentSpeeds, [])
+  const mixed = acousticState(segments, [...cues, { source: 'typed', text: '嗯嗯，补充输入'.repeat(50), segment: 'slow' }], voice)
+  assert.deepEqual(stats(mixed).segmentSpeeds, m.segmentSpeeds)
+  assert.equal(stats(mixed).speed, m.speed)
+  assert.equal(stats(mixed).fillers.length, 0)
+  assert.deepEqual(stats({ ...mixed, partial: true }).paceAlerts, [])
+  assert.deepEqual(stats({ ...mixed, settings: { mode: 'text' } }).paceAlerts, [])
 })

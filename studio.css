@@ -194,8 +194,8 @@ p {
 }
 h1 {
   font-size: clamp(22px, 2.2vw, 28px);
-  font-weight: 750;
-  letter-spacing: -0.025em;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   line-height: 1.28;
   color: var(--ink);
 }
@@ -4179,6 +4179,12 @@ dialog::backdrop {
 }
 
 
+/* Finishing details: quiet hierarchy, predictable feedback and compact mobile tools. */
+.project-title { min-width: 0; overflow-wrap: anywhere; }
+.home-hero > div:first-child { flex: 1 1 560px; min-width: 0; }
+.new-project .create-row { margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--edge); }
+.new-project [data-op='quick-sample'] { margin: -8px 0 12px; padding-left: 0; }
+button[data-pending] { cursor: progress; }
 .engine-card {
   padding: 14px;
   border: 1px solid var(--edge);

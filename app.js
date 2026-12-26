@@ -63,6 +63,7 @@ let project = null,
   sub = 'check',
   pendingFiles = [],
   draft = '',
+  quickTimes = { talk: 2, ask: 2 },
   entryMode = 'file'
 let chosen = '',
   settingsConnection = null,
@@ -248,9 +249,9 @@ function newProject() {
  <div class="new-project">
  <div class="new-head">
  ${project ? btn('nav', icon('back') + '返回项目', 'link', 'home') : '<span class="step-badge">本地优先 · 语音陪练工作台</span>'}
- <h1>${project ? '新建答辩项目' : '把项目材料，变成一场真实演练'}</h1>
- <p>上传 PPT 或项目文档。答练会保留原文依据，串起限时汇报、评委追问与逐句复盘。</p></div>
- <div class="switch" role="tablist" aria-label="材料输入方式">${btn('entry', icon('upload') + '上传文件', entryMode === 'file' ? 'selected' : '', 'file')}${btn('entry', icon('edit') + '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text')}${btn('entry', '快速演练（课堂 / 轻试玩）', entryMode === 'quick' ? 'selected' : '', 'quick')}</div>
+ <h1>${project ? '新建答辩项目' : entryMode === 'quick' ? '几分钟，先练一场' : '把项目材料，变成一场真实演练'}</h1>
+ <p>${entryMode === 'quick' ? '无需完整 PPT，写下主题和两三条要点即可。汇报、追问与复盘一次连贯完成。' : '上传 PPT 或项目文档。答练会保留原文依据，串起限时汇报、评委追问与逐句复盘。'}</p></div>
+ <div class="switch" role="group" aria-label="选择演练与材料输入方式">${btn('entry', icon('upload') + '完整项目', entryMode === 'file' ? 'selected' : '', 'file', `aria-pressed="${entryMode === 'file'}"`)}${btn('entry', icon('edit') + '粘贴文字', entryMode === 'text' ? 'selected' : '', 'text', `aria-pressed="${entryMode === 'text'}"`)}${btn('entry', icon('play') + '轻演练', entryMode === 'quick' ? 'selected' : '', 'quick', `aria-pressed="${entryMode === 'quick'}"`)}</div>
  ${
    entryMode === 'file'
      ? `<button class="drop ${pendingFiles.length ? 'has-files' : ''}" id="drop" data-op="new-file">
@@ -259,13 +260,13 @@ function newProject() {
   <small>${pendingFiles.length ? '已选 ' + pendingFiles.length + ' 份 · 点击可重新选择' : '支持 PPTX / PDF / DOCX / TXT / MD · 单份不超过 50 MB'}</small></button>`
      : entryMode === 'quick'
        ? `<textarea id="source" rows="6" maxlength="500000" aria-label="轻演练主题或汇报要点" placeholder="填写一个简短主题或 2–3 句汇报要点（至少 15 个字）。">${esc(draft)}</textarea>
-  <div class="pair"><label>汇报时长<select id="quick-talk">${[1, 2, 3, 5].map((x) => `<option value="${x}" ${x === 2 ? 'selected' : ''}>${x} 分钟</option>`).join('')}</select></label>
-  <label>问答时长<select id="quick-ask">${[1, 2, 3, 5].map((x) => `<option value="${x}" ${x === 2 ? 'selected' : ''}>${x} 分钟</option>`).join('')}</select></label></div>
+  <div class="pair"><label>汇报时长<select id="quick-talk">${[1, 2, 3, 5].map((x) => `<option value="${x}" ${x === quickTimes.talk ? 'selected' : ''}>${x} 分钟</option>`).join('')}</select></label>
+  <label>问答时长<select id="quick-ask">${[1, 2, 3, 5].map((x) => `<option value="${x}" ${x === quickTimes.ask ? 'selected' : ''}>${x} 分钟</option>`).join('')}</select></label></div>
   <button type="button" class="link" data-op="quick-sample">用示例快速体验</button>`
        : `<textarea id="source" rows="6" maxlength="500000" aria-label="项目材料" placeholder="简要介绍项目目标、技术方案、核心数据与验证结果（至少 10 个字）。">${esc(draft)}</textarea>`
  }
  <div class="pair">
- <label>项目名称<input id="project-name" maxlength="60" placeholder="默认沿用文件名"></label>
+ <label>项目名称<input id="project-name" maxlength="60" placeholder="${entryMode === 'quick' ? '默认：课堂轻演练' : entryMode === 'file' ? '默认沿用文件名' : '给这次演练起个名字'}"></label>
  <label>答辩场景<select id="contest">${Object.keys(scenarios)
    .map((x) => opt(x, x))
    .join('')}</select></label></div>
@@ -392,6 +393,7 @@ async function importFiles(files, create = null, quick = false) {
     await loadProject(target.id)
     pendingFiles = []
     draft = ''
+    quickTimes = { talk: 2, ask: 2 }
     go('home')
     if (failed.length) brokenPrompt(!!create)
     else if (create && quick) await toBooth()
@@ -638,22 +640,23 @@ function home() {
     past = sessions[0],
     completed = sessions.filter((s) => s.confirmed).length,
     talk = project.preferences?.talk || 5,
-    ask = project.preferences?.ask || 5
+    ask = project.preferences?.ask || 5,
+    quick = project.practiceMode === 'quick'
   const preparation = [
     ['check', 'eye', '材料核对', '确认目标、方案与关键数据都有原文依据'],
     ['outline', 'book', '讲解提纲', '逐页整理讲解关键词与表达重点'],
     ['time', 'time', '篇幅安排', '按评分重点分配汇报时间'],
     ['qa', 'chat', '问答练习', '提前看题、分工，或针对薄弱项重练'],
   ]
-  main.innerHTML = `<div class="title-row home-hero"><div><span class="tag">${esc(project.contest)}</span><h1>${esc(project.title)} ${ib('rename', '重命名', 'edit')}</h1>
+  main.innerHTML = `<div class="title-row home-hero"><div><span class="tag">${quick ? '轻演练' : esc(project.contest)}</span><h1><span class="project-title">${esc(project.title)}</span>${ib('rename', '重命名', 'edit')}</h1>
  <p>主讲材料 V${v.number} · ${deck.pages.length} ${deck.render === 'text' ? '段' : '页'} · 已完成 ${completed} 场练习</p></div>
  <div class="line home-actions">${btn('nav', icon('files') + '管理材料', 'soft', 'files')}</div></div>
  ${materialNotes()}
  <section class="practice-launch" aria-labelledby="launch-title">
   <div class="launch-main">
-   <div class="line between wrap launch-heading"><span class="session-label"><i></i>下一场完整演练</span><span class="launch-model">${icon('spark')}${esc(connectionName())}</span></div>
-   <h2 id="launch-title">先汇报，再接受评委追问</h2>
-   <p>从设备检查到逐句复盘，一场连贯完成。无需提前选题，也不必重复上传材料。</p>
+   <div class="line between wrap launch-heading"><span class="session-label"><i></i>${quick ? '下一场轻演练' : '下一场完整演练'}</span><span class="launch-model">${icon('spark')}${esc(connectionName())}</span></div>
+   <h2 id="launch-title">${quick ? '先说清主题，再接受评委追问' : '先汇报，再接受评委追问'}</h2>
+   <p>${quick ? '为课堂展示和快速试练准备，沿用当前要点与时长，结束后仍可逐句复盘。' : '从设备检查到逐句复盘，一场连贯完成。无需提前选题，也不必重复上传材料。'}</p>
    <div class="session-facts" aria-label="本场设置"><div><small>汇报</small><b>${String(talk).padStart(2, '0')}:00</b></div><div><small>问答</small><b>${String(ask).padStart(2, '0')}:00</b></div><div><small>材料版本</small><b>V${v.number}</b></div></div>
    <div class="practice-path" aria-label="演练流程">${[
      ['settings', '设备检查'],
@@ -663,7 +666,7 @@ function home() {
    ].map(([i, label]) => `<div>${icon(i)}<b>${label}</b></div>`).join('')}</div>
   </div>
   <div class="launch-action"><span class="ready-note ${capabilities.asr ? 'ready' : ''}">${capabilities.asr ? '本机语音转写已就绪' : '可在设备页安装语音转写'}</span>
-   ${btn('direct', icon('play') + '开始答辩', 'primary launch-button', '', 'id="direct"')}
+   ${btn('direct', icon('play') + (quick ? '开始轻演练' : '开始答辩'), 'primary launch-button', '', 'id="direct"')}
    <small>先检查设备与授权，不会直接录制</small>
    ${btn('nav', '先做分步准备', 'link', 'prep')}
   </div>
@@ -1382,6 +1385,7 @@ Object.assign(actions, {
     if (!updating) {
       const title = $('project-name').value,
         contest = $('contest').value
+      if (entryMode === 'quick') quickTimes = { talk: +$('quick-talk').value, ask: +$('quick-ask').value }
       entryMode = k
       newProject()
       $('project-name').value = title
@@ -1391,24 +1395,30 @@ Object.assign(actions, {
   },
   'new-file': () => pick(selectFiles),
   'quick-sample': () => {
-    draft =
-      '我们的项目面向课堂展示，目标是用简洁直观的方式呈现核心方案。\n目前已完成主要功能，并通过真实使用场景验证了效果。\n接下来将结合用户反馈，持续优化体验与稳定性。'
-    $('source').value = draft
-    $('source').dispatchEvent(new Event('input'))
-    $('source').focus()
+    const fillSample = () => {
+      $('source').value =
+        '课堂提问助手（演练示例，数据为模拟值）\n我们把同学提交的相似问题合并，方便老师优先讲解高频疑问。\n在两门课的 100 条匿名提问中，人工核对后，合并准确率为90%。还没有验证其他课程的效果。'
+      $('source').dispatchEvent(new Event('input'))
+      $('source').focus()
+    }
+    if (draft.trim()) return modal('替换当前要点？', '<p>使用示例会覆盖已输入的文字。取消可保留原稿。</p>', fillSample, '替换为示例')
+    fillSample()
   },
   create: async () => {
     const title =
       $('project-name').value.trim() ||
       (entryMode === 'file'
         ? pendingFiles[0].name.replace(/\.[^.]+$/, '')
-        : draft.trim().split('\n')[0].slice(0, 30))
+        : entryMode === 'quick'
+          ? '课堂轻演练'
+          : draft.trim().split('\n')[0].slice(0, 30))
     const files =
       entryMode === 'file' ? pendingFiles : [new File([draft], title + '.txt', { type: 'text/plain' })]
     const p = {
       id: uid(),
       title,
       contest: $('contest').value,
+      practiceMode: entryMode === 'quick' ? 'quick' : 'full',
       updated: Date.now(),
       versions: [],
       preferences:

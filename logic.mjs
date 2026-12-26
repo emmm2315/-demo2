@@ -525,21 +525,19 @@ export function stats(s) {
   const chunks = s.segments
   const talk = chunks.filter((c) => c.kind === 'talk')
   const total = talk.reduce((n, x) => n + x.to - x.from, 0)
-  const text = chunks.map((c) => c.text || '').join(' ')
+  const spokenCues = s.settings?.mode === 'text' ? [] : s.cues.filter((c) => c.source !== 'typed' && (c.source === 'asr' || c.raw))
+  const bySegment = new Map()
   const voice = s.voice.reduce((n, x) => n + Math.max(0, x.to - x.from), 0)
   const fillers = []
   const pauses = []
-  for (const c of chunks) {
-    for (const m of (c.text || '').matchAll(/嗯+|呃+|那个[，, ]|就是说(?=[，, ]|$)|啊[，, ]/g)) {
-      const pos = s.cues.find((x) => x.segment === c.id && x.text.includes(m[0].trim()))
-      fillers.push({
-        at: pos?.at ?? c.from,
-        word: m[0],
-        quote: (pos?.text || c.text).slice(0, 160),
-        id: c.id,
-      })
+  for (const c of spokenCues) {
+    const line = c.text || ''
+    bySegment.set(c.segment, (bySegment.get(c.segment) || '') + ' ' + line)
+    for (const m of line.matchAll(/嗯+|呃+|那个[，, ]|就是说(?=[，, ]|$)|啊[，, ]/g)) {
+      fillers.push({ at: c.at, word: m[0], quote: line.slice(0, 160), id: c.segment })
     }
   }
+  const text = [...bySegment.values()].join(' ')
   // Count pauses across slide boundaries once. Do not count the judge's
   // speech, replay or online processing time as a pause made by a speaker.
   for (let i = 1; i < s.voice.length; i++) {
@@ -564,8 +562,7 @@ export function stats(s) {
     voice > 1300 &&
     words > 0 &&
     !s.partial &&
-    !s.asrIncomplete &&
-    s.cues.some((c) => c.source === 'asr' || c.raw)
+    !s.asrIncomplete
   let clarityTotal = 0
   let clarityWeight = 0
   for (const c of s.cues) {
@@ -577,21 +574,21 @@ export function stats(s) {
   }
   const clarity = clarityWeight ? Math.round((clarityTotal / clarityWeight) * 100) : null
   const unclearCues = s.cues
-    .filter((c) => typeof c.conf === 'number' && c.conf < 0.65 && (c.text || '').replace(/\s/g, '').length >= 3)
+    .filter((c) => validConfidence(c.conf) && c.conf < 0.65 && (c.text || '').replace(/\s/g, '').length >= 3)
     .sort((a, b) => a.conf - b.conf)
     .slice(0, 10)
     .map((c) => ({ at: c.at, id: c.segment, conf: Math.round(c.conf * 100), quote: c.text.slice(0, 120) }))
   const segmentSpeeds = []
-  for (const c of chunks) {
-    const chars = (c.text || '').replace(/\s/g, '').length
+  for (const c of hasVoice ? chunks : []) {
+    const chars = (bySegment.get(c.id)?.match(/[\u3400-\u9fff]|[A-Za-z0-9]+/g) || []).length
     const duration = c.to - c.from
     if (!chars || duration < 3000 || chars < 6) continue
     const sampledMs = s.voice.reduce((ms, v) => {
       if (!Number.isFinite(v.from) || !Number.isFinite(v.to)) return ms
       return ms + Math.max(0, Math.min(c.to, v.to) - Math.max(c.from, v.from))
     }, 0)
-    const activeMs = sampledMs || duration
-    const speed = Math.round((chars * 60000) / activeMs)
+    if (sampledMs < 1300) continue
+    const speed = Math.round((chars * 60000) / sampledMs)
     const pace = speed > 240 ? 'fast' : speed < 110 ? 'slow' : 'steady'
     segmentSpeeds.push({ id: c.id, at: c.from, title: c.title, speed, pace })
   }

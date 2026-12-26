@@ -165,6 +165,7 @@ def run(browser, base):
     assert t.is_visible("#question") and "report" not in calls
     end()
     t.wait_for_function("Number.isFinite(document.querySelector('#player')?.duration)")
+    t.wait_for_function("""async()=>{ const {list}=await import('./library.mjs'); return (await list('sessions'))[0]?.synced===true }""")
     assert calls.count("finish") == 1
     assert "材料待补" in t.inner_text(".judgment")
     history = finished_sessions()
@@ -336,6 +337,17 @@ def text_review_run(browser, base):
     try:
         t.goto(base)
         assert "选择至少一份材料" in t.inner_text("#create-hint")
+        t.click('[data-op="entry"][data-key="quick"]')
+        t.select_option("#quick-talk", "5")
+        t.select_option("#quick-ask", "1")
+        t.fill("#source", "保留我输入的原稿")
+        t.click('[data-op="quick-sample"]')
+        t.keyboard.press("Escape")
+        t.click('[data-op="entry"][data-key="text"]')
+        t.click('[data-op="entry"][data-key="quick"]')
+        assert t.input_value("#source") == "保留我输入的原稿"
+        assert t.input_value("#quick-talk") == "5" and t.input_value("#quick-ask") == "1"
+        t.fill("#source", "")
         t.click('[data-op="entry"][data-key="text"]')
         assert "再输入 10 字" in t.inner_text("#create-hint")
         t.fill(
