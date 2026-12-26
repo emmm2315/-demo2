@@ -1,4 +1,4 @@
-"""Local speech worker for the defence timeline. Takes 16 kHz mono PCM only."""
+"""Local SenseVoice and Whisper worker for the defence timeline. Accepts 16 kHz mono PCM."""
 
 from __future__ import annotations
 
@@ -178,7 +178,58 @@ def shift_rows(rows, offset):
     return rows
 
 
+class SenseVoice:
+    """One warm recognizer. Keep the model's actual token times and punctuation."""
+    def __init__(self, directory):
+        import sherpa_onnx
+
+        folder = Path(directory)
+        self.engine = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            model=str(folder / "model.int8.onnx"), tokens=str(folder / "tokens.txt"),
+            num_threads=min(4, os.cpu_count() or 2), language="zh", use_itn=True,
+        )
+
+    def decode(self, samples):
+        if len(samples) < 2000:
+            return []
+        samples, rms = condition_audio(samples)
+        if rms < 0.001:
+            return []
+        stream = self.engine.create_stream()
+        stream.accept_waveform(16000, samples)
+        self.engine.decode_stream(stream)
+        return sensevoice_rows(stream.result, len(samples) / 16000)
+
+
+def sensevoice_rows(result, duration):
+    text = result.text.strip()
+    if not re.search(r"[a-zA-Z0-9一-鿿]", text):
+        return []
+    pieces = []
+    tokens, times = result.tokens, result.timestamps
+    if len(tokens) == len(times) and times:
+        for i, token in enumerate(tokens):
+            start = max(0.0, min(duration, float(times[i])))
+            end = float(times[i + 1]) if i + 1 < len(times) else start + 0.18
+            pieces.append({"text": token.replace("▁", " "), "at": round(start, 3),
+                           "end": round(min(duration, max(start, end)), 3)})
+    if not pieces or "".join(p["text"] for p in pieces).strip().replace(" ", "") != text.replace(" ", ""):
+        return [{"at": 0.0, "end": round(duration, 3), "text": text}]
+    # No calibrated probability is returned for these tokens. Do not invent one.
+    rows, section = [], []
+    for piece in pieces:
+        section.append(piece)
+        if piece["text"].endswith(("。", "！", "？", "!", "?")) or piece is pieces[-1]:
+            line = "".join(p["text"] for p in section).strip()
+            if line:
+                rows.append({"at": section[0]["at"], "end": section[-1]["end"], "text": line, "pieces": section})
+            section = []
+    return rows
+
+
 def transcribe_samples(model, samples, language="zh"):
+    if isinstance(model, SenseVoice):
+        return model.decode(samples)
     samples, offset = trim_to_voice(samples)
     samples, rms = condition_audio(samples)
     duration = len(samples) / 16000
@@ -190,6 +241,8 @@ def transcribe_samples(model, samples, language="zh"):
 
 def load_model(folder, model_dir):
     sys.path.insert(0, folder)
+    if (Path(model_dir) / "model.int8.onnx").is_file():
+        return SenseVoice(model_dir)
     from faster_whisper import WhisperModel
 
     threads = max(2, min(4, os.cpu_count() or 4))

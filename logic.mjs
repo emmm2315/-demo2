@@ -147,7 +147,7 @@ export function timingSuggestion(blocks) {
 export function materialBank(project, docs, ver) {
   const blocks = fileBlocks(docs)
   const base =
-    ver.predicted || makeBank(excerpts(blocks), scenarios[project.contest] || scenarios.软件创新大赛)
+    (docs.some((doc) => doc.brief) ? ver.briefPredicted : ver.predicted) || makeBank(excerpts(blocks), scenarios[project.contest] || scenarios.软件创新大赛)
   const text = norm(materialText(docs))
   const same = (r) => !r?.quote || text.includes(norm(r.quote))
   const items = (

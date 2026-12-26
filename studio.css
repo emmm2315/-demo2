@@ -4113,8 +4113,51 @@ button[data-pending] { cursor: progress; }
 .magnified .question-copy h1 { font-size: clamp(20px, 2vw, 32px); }
 .magnified .floor-label { font-size: 16px; }
 .between-turns { flex-direction: row; justify-content: center; align-items: center; gap: 10px; }
-.between-turns span { width: 12px; height: 12px; border-radius: 50%; background: var(--primary); opacity: .3; }
-.between-turns span:nth-child(2) { opacity: .75; }
+.judge-thinking {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75em;
+  font-size: clamp(26px, 3.6vw, 54px);
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.thought-pulse { display: inline-flex; gap: .1em; align-items: center; height: 1.25em; }
+.thought-pulse i {
+  display: block;
+  width: .14em;
+  height: 1em;
+  background: var(--primary);
+  border-radius: 1em;
+  animation: judge-pulse 1.15s ease-in-out infinite;
+}
+.thought-pulse i:nth-child(2) { animation-delay: .11s; }
+.thought-pulse i:nth-child(3) { animation-delay: .22s; }
+.thought-pulse i:nth-child(4) { animation-delay: .33s; }
+.thought-pulse i:nth-child(5) { animation-delay: .44s; }
+@keyframes judge-pulse {
+  0%, 65%, 100% { transform: scaleY(.28); opacity: .45; }
+  32% { transform: scaleY(1); opacity: 1; }
+}
+#pending-judge {
+  position: fixed;
+  left: 50%;
+  bottom: max(14vh, 110px);
+  transform: translateX(-50%);
+  z-index: 30;
+  padding: 12px 22px;
+  border: 1px solid var(--primary-edge);
+  border-radius: 32px;
+  background: var(--surface);
+  box-shadow: 0 6px 24px #12234615;
+  pointer-events: none;
+}
+#pending-judge .judge-thinking { font-size: clamp(17px, 1.65vw, 26px); color: var(--primary); }
+@media (prefers-reduced-motion: reduce) {
+  .thought-pulse i { animation: none; transform: scaleY(.5); }
+  .thought-pulse i:nth-child(3) { transform: none; }
+}
 @media (max-width: 900px) {
   .question-floor .scene-qa { grid-template-columns: minmax(0, 1fr); }
   .question-floor .question-stage { padding: 28px 20px; min-height: 40dvh; flex: 1; }

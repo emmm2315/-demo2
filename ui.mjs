@@ -69,7 +69,7 @@ export function slide(doc, index, kind = '') {
   return `<div class="slide ${kind} ${p.image ? '' : 'plain'}">${
     p.image
       ? `<img alt="${esc(p.loc)}" src="${p.image}">`
-      : `<div><small>${esc(doc.name)}　/　${esc(p.loc)}</small><h2>${esc(p.title)}</h2><p>${esc(p.text.startsWith(p.title) ? p.text.slice(p.title.length).trim() : p.text) || (!p.text ? '未提取到本页文字' : '')}</p></div>`
+      : `<div><small>${doc.brief ? '答辩节选　' + (index + 1) + ' / ' + doc.pages.length : esc(doc.name) + '　/　' + esc(p.loc)}</small><h2>${esc(p.title)}</h2><p>${esc(p.text.startsWith(p.title) ? p.text.slice(p.title.length).trim() : p.text) || (!p.text ? '未提取到本页文字' : '')}</p></div>`
   }</div>`
 }
 export function download(name, content) {

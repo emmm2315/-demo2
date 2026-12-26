@@ -52,7 +52,7 @@ from pypdf import PdfReader
 from providers import PRESETS, ProviderError, ProviderStore, chat_completion, validate_url
 import booth
 import slides
-from research.media import ready as asr_ready
+from booth import ready as asr_ready
 from research.provider import Model, ResearchError, object_schema, parse_model
 from research.service import Service
 from research.sources import public_address
@@ -800,6 +800,8 @@ class Handler(BaseHTTPRequestHandler):
                     "version": paths.APP_VERSION,
                     "desktop_origin": getattr(self.server, "desktop_origin", None),
                     "asr": asr_ready(),
+                    "speech_engine": booth.speech_engine(),
+                    "sensevoice": paths.sensevoice_ready_at(paths.sensevoice_dir()),
                     "vision": booth.has_vision(),
                     "ocr": booth.has_ocr(),
                     "profile": booth.device_profile(),

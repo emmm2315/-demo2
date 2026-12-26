@@ -21,7 +21,7 @@ export function excerpts(blocks) {
         const quote = slice.trim()
         if (!/[\p{L}\p{N}]{2}/u.test(quote)) continue
         const start = match.index + offset + slice.indexOf(quote)
-        parts.push({ blockIndex, start, quote, file: block.file, loc: block.loc })
+        parts.push({ blockIndex, start, quote, file: block.file, loc: block.loc, ...(block.doc ? { doc: block.doc } : {}) })
       }
     }
   })

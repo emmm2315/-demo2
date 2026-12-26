@@ -13,14 +13,14 @@ APP_VERSION = json.loads((APP_ROOT / "package.json").read_text(encoding="utf-8")
 # Build and companion discovery use the same list. Keep local tests, logs,
 # benchmarks and development scripts out of distributed packages.
 STATIC_ASSETS = (
-    "index.html", "app.js", "library.mjs", "capture.mjs", "logic.mjs", "coaching.mjs",
+    "index.html", "app.js", "brief.mjs", "library.mjs", "capture.mjs", "logic.mjs", "coaching.mjs",
     "live.mjs", "turns.mjs", "review.mjs", "ui.mjs", "pcm.js", "studio.css", "evidence.mjs",
     "audit.mjs", "audit-ui.mjs", "watch.mjs", "watch-ui.mjs", "style.css",
 )
 RUNTIME_FILES = STATIC_ASSETS + (
     "package.json", "remote.html", "requirements.txt", "requirements-media.txt", "requirements-desktop.txt",
     "desktop.py", "paths.py", "booth.py", "server.py", "providers.py", "ocr.py", "slides.py",
-    "prepare_media.py", "prepare_ocr.py", "prepare_vision.py", "speech.py", "screening.py",
+    "prepare_media.py", "prepare_sensevoice.py", "prepare_ocr.py", "prepare_vision.py", "speech.py", "screening.py",
     "research/__init__.py", "research/engine.py", "research/media.py", "research/player.py",
     "research/provider.py", "research/research.css", "research/research.mjs", "research/service.py",
     "research/sources.py", "research/transcribe.py",
@@ -76,6 +76,16 @@ def vision_ready_at(p: Path) -> bool:
 
 def ocr_ready_at(p: Path) -> bool:
     return (p / "rapidocr_onnxruntime").is_dir() or (p / "rapidocr").is_dir()
+
+
+def sensevoice_ready_at(p: Path) -> bool:
+    return ((p / "ready").is_file() and (p / "sherpa_onnx").is_dir() and
+            (p / "numpy").is_dir() and (p / "tokens.txt").is_file() and
+            (p / "model.int8.onnx").is_file())
+
+
+def sensevoice_dir() -> Path:
+    return resolve_engine_dir("sensevoice", sensevoice_ready_at)
 
 
 def media_dir() -> Path:

@@ -277,7 +277,7 @@ export class Recorder {
 
   _emitUtterance() {
     if (!this.items.length || this.speechMs < 110) return
-    const cutoff = (this.lastVoiceEnd ?? this.items.at(-1).to) + 150
+    const cutoff = (this.lastVoiceEnd ?? this.items.at(-1).to) + 300
     const kept = this.items.filter((x) => x.from < cutoff)
     if (!kept.length) return
     const from = Math.round(kept[0].from)
@@ -303,7 +303,7 @@ export class Recorder {
     const vad = this.vad || (this.vad = createVadState())
     const { speech, emit, hardCut } = stepVad(vad, rms, dur, span)
     if (speech) {
-      this.onSpeech?.(dur)
+      this.onSpeech?.(dur, this.speechMs + dur)
       this.lastVoiceEnd = to
       if (!this.heardSpeech) {
         const lead = this.preroll.filter((x) => x.from >= from - 360).slice(-4)
@@ -521,15 +521,18 @@ export function createVadState() {
 }
 
 export function stepVad(vad, rms, durMs, spanMs) {
-  if (!vad.speech) vad.noiseFloor = Math.min(0.03, Math.max(0.004, vad.noiseFloor + (rms - vad.noiseFloor) * 0.08))
-  const thOn = Math.max(0.01, vad.noiseFloor * 2.6)
-  const thOff = Math.max(0.007, vad.noiseFloor * 1.7)
+  // A loud first syllable is not a measurement of the room noise. Learning
+  // from it suppressed quieter words for several seconds in real recordings.
+  if (!vad.speech && rms <= Math.max(0.018, vad.noiseFloor * 2.4))
+    vad.noiseFloor = Math.min(0.018, Math.max(0.003, vad.noiseFloor + (rms - vad.noiseFloor) * 0.08))
+  const thOn = Math.max(0.008, vad.noiseFloor * 2.6)
+  const thOff = Math.max(0.0055, vad.noiseFloor * 1.55)
   const speech = vad.speech ? rms >= thOff : rms >= thOn
   vad.speech = speech
   vad.silenceMs = speech ? 0 : vad.silenceMs + durMs
   let emit = false
   let hardCut = false
-  if (vad.silenceMs >= 550) emit = true
+  if (vad.silenceMs >= 600) emit = true
   else if (spanMs >= 9000 && vad.silenceMs >= 220) emit = true
   else if (spanMs >= 14000) {
     emit = true

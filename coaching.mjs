@@ -42,7 +42,7 @@ export function exportLog(s) {
   return {
     format: 'dal-session-v1', session: s.id, version: s.versionNumber, revision: s.revision,
     created: s.created, endedAt: s.endedAt, judge: s.judge, analyst: s.analyst,
-    autoAdvance: !!s.settings?.autoAdvance,
+    autoAdvance: !!s.settings?.autoAdvance, speechEngine: s.settings?.speechEngine,
     baseline: s.target?.sid, previousSegment: s.target?.segment, evidence: citation(s.target?.evidence),
     turns: turnLog(s, true), events: s.journal || [],
     coverage: s.analysis?.coverage, retest: s.analysis?.retest, confirmation: s.confirmation, findings: s.analysis?.findings || [],
@@ -54,7 +54,7 @@ export function exportLog(s) {
 // Prioritize the page on screen, relevant slides and both ends of long presentations.
 export function modelMaterial(docs, page, cap = 12000) {
   const rows = docs.flatMap((d) => d.pages.map((p, i) => ({
-    text: p.text || '', label: '[' + clip(d.name, 80) + ' · ' + (p.loc || i + 1) + '] ',
+    text: p.text || '', label: '[' + clip(d.brief ? p.title : d.name, 80) + ' · ' + (p.loc || i + 1) + '] ',
   }))).filter((r) => r.text.trim())
   const focus = docs[0]?.pages[page]
   const first = rows.find((r) => r.text === focus?.text)

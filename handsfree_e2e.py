@@ -24,6 +24,7 @@ def test_flow(browser, base):
     calls, heard, errors = [], [], []
     checking = threading.Event()
     resumed = threading.Event()
+    release_slow = threading.Event()
     synthetic = io.BytesIO()
     with wave.open(synthetic, "wb") as audio:
         audio.setnchannels(1)
@@ -58,6 +59,8 @@ def test_flow(browser, base):
         else:
             last = data["context"][-1]
             follow = tail.endswith(SPEECH[3])
+            if follow:
+                release_slow.wait(9)
             result.update(action="follow" if follow else "finish", source=last["source"], anchor="对照实验",
                           gap="隐藏的内部判断", q="如何保证对照实验的条件一致？" if follow else "",
                           assessment={"segment": last["id"], "quote": last["text"][:8],
@@ -130,6 +133,7 @@ def test_flow(browser, base):
             assert t.locator("#end-talk").is_visible() and len(calls) == 1
             speak(850)
             assert checking.wait(8), calls
+            t.wait_for_selector('#pending-judge .judge-thinking')
             speak(900)
             resumed.set()
             t.wait_for_timeout(450)
@@ -145,6 +149,18 @@ def test_flow(browser, base):
                 if os.getenv("DAL_FLOW_SCREEN"):
                     t.screenshot(path=str(Path(os.environ["DAL_FLOW_SCREEN"]) / f"question-{width}.png"), full_page=True)
             speak(1050)
+            t.wait_for_selector("#pending-judge .judge-thinking")
+            # One short impact above the gate must not discard a valid answer.
+            speak(65)
+            t.wait_for_selector(".between-turns .judge-thinking", timeout=5000)
+            assert t.locator(".between-turns .thought-pulse i").count() == 5
+            assert t.evaluate("document.querySelector('.between-turns .thought-pulse i').getAnimations().length > 0")
+            t.emulate_media(reduced_motion="reduce")
+            assert t.evaluate("getComputedStyle(document.querySelector('.between-turns .thought-pulse i')).animationName === 'none'")
+            t.emulate_media(reduced_motion="no-preference")
+            if os.getenv("DAL_FLOW_SCREEN"):
+                t.screenshot(path=str(Path(os.environ["DAL_FLOW_SCREEN"]) / "thinking.png"))
+            release_slow.set()
             wait_question("如何保证对照实验的条件一致？")
             speak(1100)
             t.wait_for_selector("#assessment", timeout=18000)
@@ -166,6 +182,7 @@ def test_flow(browser, base):
         raise
     finally:
         resumed.set()
+        release_slow.set()
         context.close()
 
 

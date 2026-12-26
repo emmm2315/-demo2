@@ -1,3 +1,4 @@
+import { presentDocument } from './brief.mjs'
 import { logStep } from './coaching.mjs'
 import { revisionQuestion } from './evidence.mjs'
 // User-owned projects live in this browser. File versions are immutable and
@@ -77,9 +78,16 @@ export async function updateSession(id, mutate) {
 export const uid = () => crypto.randomUUID()
 export const version = (p) => p.versions.at(-1)
 export const latestById = (p, id) => p.versions.find((v) => v.id === id)
-export async function docsFor(v) {
+// No second argument means a new rehearsal. A past session without a
+// snapshot used original page numbers, which must stay valid forever.
+export async function docsFor(v, take = undefined) {
   const docs = await Promise.all(v.files.map((id) => get('documents', id)))
   return docs.filter(Boolean).sort((a, b) => Number(b.id === v.deck) - Number(a.id === v.deck))
+    .map((doc) => {
+      if (take === undefined) return presentDocument(doc)
+      const saved = take?.briefs?.[doc.id]
+      return saved ? presentDocument(doc, saved) : doc
+    })
 }
 export async function sessionsFor(p) {
   return (await list('sessions')).filter((s) => s.pid === p.id).sort((a, b) => b.created - a.created)
@@ -87,7 +95,9 @@ export async function sessionsFor(p) {
 export function fileBlocks(docs) {
   return docs.flatMap((doc) =>
     doc.pages
-      .map((p, i) => ({ file: doc.name, loc: p.loc, text: p.text, doc: doc.id, page: i }))
+      .flatMap((p, i) => (p.refs || [p]).map((ref) => ({
+        file: doc.name, loc: ref.loc, text: ref.text, doc: doc.id, page: i,
+      })))
       .filter((x) => x.text),
   )
 }

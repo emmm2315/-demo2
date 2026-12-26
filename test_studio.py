@@ -31,6 +31,29 @@ from speech import utterances
 
 
 class StudioCase(unittest.TestCase):
+    def test_sensevoice_uses_real_token_times_and_omits_unknown_confidence(self):
+        from speech import sensevoice_rows
+        tokens = ["实", "测", "96", "%", "。", "谢", "谢", "老", "师", "。"]
+        result = SimpleNamespace(text="".join(tokens), tokens=tokens, timestamps=[i / 10 for i in range(10)])
+        rows = sensevoice_rows(result, 0.95)
+        self.assertEqual([r["text"] for r in rows], ["实测96%。", "谢谢老师。"])
+        self.assertEqual(rows[1]["at"], 0.5)
+        self.assertEqual(rows[-1]["end"], 0.95)
+        self.assertNotIn("conf", rows[0])
+        result.text = "。"
+        self.assertEqual(sensevoice_rows(result, 1.0), [])
+        result.text = "不能拿不匹配的时间戳拼接结果。"
+        self.assertNotIn("pieces", sensevoice_rows(result, 1.0)[0])
+
+    def test_sensevoice_is_opt_in_and_does_not_displace_a_configured_model(self):
+        with patch.dict(os.environ, {"DAL_ASR_ENGINE": "auto", "DAL_ASR_LANGUAGE": "zh", "RESEARCH_ASR_MODEL": ""}), \
+                patch.object(paths, "sensevoice_ready_at", return_value=True), patch.object(booth, "whisper_ready", return_value=True):
+            self.assertEqual(booth.speech_engine(), "SenseVoice")
+            with patch.dict(os.environ, {"RESEARCH_ASR_MODEL": "custom"}):
+                self.assertEqual(booth.speech_engine(), "Whisper")
+            with patch.dict(os.environ, {"DAL_ASR_ENGINE": "whisper"}):
+                self.assertEqual(booth.speech_engine(), "Whisper")
+
     def test_word_offsets_are_not_rounded_to_whole_seconds(self):
         words = [
             SimpleNamespace(start=0.224, end=0.8, word="第一句。"),

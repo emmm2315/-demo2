@@ -385,9 +385,10 @@ async function importFiles(files, create = null, quick = false) {
   if (!files.length) return
   if (updating) return toast('正在解析上一批材料，请稍后再选择文件。')
   if (files.length > 8) throw Error('请分批补充材料，每次最多 8 份。')
-  updating = true
   const target = create || project
-  const prior = create ? [] : docs
+  const prior = create ? [] : await docsFor(current(), null)
+  if (updating || (!create && target !== project)) return
+  updating = true
   const added = [],
     failed = []
   const message = $('import-status')
@@ -783,7 +784,7 @@ function home() {
     ['qa', 'chat', '问答练习', '提前看题、分工，或针对薄弱项重练'],
   ]
   main.innerHTML = `<div class="title-row home-hero"><div><span class="tag">${quick ? '轻演练' : esc(project.contest)}</span><h1><span class="project-title">${esc(project.title)}</span>${ib('rename', '重命名', 'edit')}</h1>
- <p>主讲材料 V${v.number} · ${deck.pages.length} ${deck.render === 'text' ? '段' : '页'} · 已完成 ${completed} 场练习</p></div>
+ <p>主讲材料 V${v.number} · ${deck.pages.length} ${deck.brief ? '页答辩节选' : deck.render === 'text' ? '段' : '页'} · 已完成 ${completed} 场练习</p></div>
  <div class="line home-actions">${btn('nav', icon('files') + '管理材料', 'soft', 'files')}</div></div>
  ${materialNotes()}
  <section class="practice-launch" aria-labelledby="launch-title">
@@ -851,10 +852,11 @@ async function enginesModal() {
           const id = e.id || e.key
           const ready = e.ready === true || e.installed === true || ['ready', 'installed'].includes(e.status)
           const installing = e.installing || e.status === 'installing'
-          const state = ready ? '已就绪' : installing ? '安装中' : e.error ? '需重试' : '未安装'
+          const upgrade = id === 'asr' && ready && !e.enhanced
+          const state = installing ? '安装中' : ready ? '已就绪' : e.error ? '需重试' : '未安装'
           const name = e.name || e.label || { asr: '本机语音识别', vision: '本机姿态视觉', ocr: '本机 OCR' }[id] || id
-          const detail = installing ? e.stage : e.error || (ready ? '由本机处理，不上传原始音视频。' : '首次使用时安装，之后可离线运行。')
-          return `<section class="engine-card"><div class="line between"><b>${esc(name)}</b><span class="judge-tag ${ready ? 'resolved' : ''}">${state}</span></div><small>${e.size_mb ? `已占用 ${esc(e.size_mb)} MB` : '尚未占用引擎目录'}</small><p class="engine-stage ${e.error ? 'engine-error' : ''}">${esc(detail || '')}</p>${!ready && !installing && e.install_url ? `<button type="button" class="soft" data-engine-install="${esc(id)}" data-install-url="${esc(e.install_url)}">${e.error ? '重新安装' : '一键安装'}</button>` : ''}</section>`
+          const detail = installing ? e.stage : e.error || (upgrade ? '可选装 SenseVoice 增强中文识别，保留已有的 Whisper。' : ready ? '由本机处理，不上传原始音视频。' : '首次使用时安装，之后可离线运行。')
+          return `<section class="engine-card"><div class="line between"><b>${esc(name)}</b><span class="judge-tag ${ready ? 'resolved' : ''}">${state}</span></div><small>${e.size_mb ? `已占用 ${esc(e.size_mb)} MB` : '尚未占用引擎目录'}</small><p class="engine-stage ${e.error ? 'engine-error' : ''}">${esc(detail || '')}</p>${(!ready || upgrade) && !installing && e.install_url ? `<button type="button" class="soft" data-engine-install="${esc(id)}" data-install-url="${esc(e.install_url)}">${e.error ? '重新安装' : upgrade ? '安装中文增强模型' : '一键安装'}</button>` : ''}</section>`
         })
         .join('')
     const profile = document.querySelector('[data-engine-profile]')
@@ -864,7 +866,7 @@ async function enginesModal() {
         button.disabled = true
         button.textContent = '正在启动安装…'
         try {
-          const r = await fetch(button.dataset.installUrl, { method: 'POST' })
+          const r = await fetch(button.dataset.installUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
           if (!r.ok) throw Error('安装任务启动失败。')
           await refresh()
         } catch (error) {
@@ -972,7 +974,7 @@ function files() {
      .map(
        (d) => `<div class="record-row"><span class="record-icon">${icon('file')}</span>
        <div class="grow"><b>${esc(d.name)} ${d.id === v.deck ? tag('主讲') : ''}</b>
-       <small>${date(d.created)} · ${d.pages.length} ${d.render === 'text' ? '段文字' : '页'}</small></div>${btn('preview-doc', '查看', 'link', d.id)}</div>`,
+       <small>${date(d.created)} · ${d.brief ? '答辩节选 ' + d.pages.length + ' 页' : d.pages.length + (d.render === 'text' ? ' 段文字' : ' 页')}</small></div>${d.brief ? btn('original-doc', '查看原文', 'link', d.id) : ''}${btn('preview-doc', d.brief ? '查看节选' : '查看', 'link', d.id)}</div>`,
      )
      .join('')}
      <h3>本版变化</h3>${v.updates.map((x) => `<p>${esc(x)}</p>`).join('')}
@@ -1039,11 +1041,12 @@ function previewDoc(doc, index = 0, back = null) {
     $('panel-view').innerHTML = `${slide(doc, n)}
     <div class="line between row-gap">${btn('doc-prev', icon('left') + '上一页', 'soft', '', n === 0 ? 'disabled' : '')}<span>${esc(doc.pages[n].loc)} / ${doc.pages.length} ${doc.pages[n].ocr ? tag('OCR 提取') : ''}</span>
       ${btn('doc-next', '下一页' + icon('right'), 'soft', '', n === doc.pages.length - 1 ? 'disabled' : '')}</div>
-    <details><summary>查看提取文字</summary><p>${esc(doc.pages[n].text) || '此页未提取到文字'}</p></details>`
+    ${doc.brief ? `<div class="line wrap"><small>核对原文</small>${doc.pages[n].refs.map((r) => btn('source-para', esc(r.loc), 'link', r.page)).join('')}</div>`
+       : `<details><summary>查看提取文字</summary><p>${esc(doc.pages[n].text) || '此页未提取到文字'}</p></details>`}`
   }
   modal(
     doc.name,
-    '<div id="panel-view"></div>' + (back ? btn('doc-back', '返回版本', 'link') : ''),
+    '<div id="panel-view"></div>' + (back ? btn('doc-back', '返回上一级', 'link') : ''),
     null,
     '',
     'wide-modal',
@@ -1059,6 +1062,10 @@ function previewDoc(doc, index = 0, back = null) {
       n++
       draw()
     }
+  }
+  if (doc.brief) actions['source-para'] = async (i) => {
+    const original = await get('documents', doc.id)
+    previewDoc(original, +i, () => previewDoc(doc, n, back))
   }
   actions['doc-back'] = back
   draw()
@@ -1091,7 +1098,9 @@ async function toBooth(target = null, override = null, setup = null) {
   }
   let v = override || current()
   if (target?.retest && v.id !== target.item.version) return toast('材料已变更，请重新选择复测依据。')
-  const fixedDocs = await docsFor(v)
+  const reference = target?.sid && target.mode !== 'full' && !target.retest
+    ? sessions.find((x) => x.id === target.sid) : undefined
+  const fixedDocs = await docsFor(v, reference)
   if (!fixedDocs.length) return toast('无法打开当时的材料。')
   const all = materialBank(project, fixedDocs, v)
   const weak = queueFor(sessions, v.id, fixedDocs)
@@ -1176,7 +1185,7 @@ async function openReport(s, auto = false, connection = analystConnection(withMo
   await report({
     s,
     project,
-    docs: await docsFor(latestById(project, s.version)),
+    docs: await docsFor(latestById(project, s.version), s),
     sessions,
     focusId,
     connection,
@@ -1227,7 +1236,8 @@ function prepareCheck() {
  ${v.number > 1 ? `<div class="notice">${esc(v.updates.join('　'))}</div>` : ''}`
 }
 function outlineRows() {
-  return docs[0].pages.map((p, i) => current().outline?.[i] ?? p.title)
+  const outline = docs[0].brief ? current().briefOutline : current().outline
+  return docs[0].pages.map((p, i) => outline?.[i] ?? p.title)
 }
 function prepareOutline() {
   const deck = docs[0]
@@ -1364,7 +1374,7 @@ function prep() {
   if (sub === 'outline') {
     const f = $('outline-form')
     f.oninput = () => {
-      current().outline = [...new FormData(f).values()]
+      current()[docs[0].brief ? 'briefOutline' : 'outline'] = [...new FormData(f).values()]
       save().catch((e) => toast(e.message))
     }
     f.onsubmit = (e) => {
@@ -1423,8 +1433,9 @@ async function importQuestions(files) {
 function personalItem(q) {
   let item = project.bank.find((t) => t.key === q.key)
   if (!item) {
-    if (!current().predicted) current().predicted = bank().filter((t) => t.origin === '材料预测')
-    item = current().predicted.find((t) => t.key === q.key)
+    const key = docs.some((doc) => doc.brief) ? 'briefPredicted' : 'predicted'
+    if (!current()[key]) current()[key] = bank().filter((t) => t.origin === '材料预测')
+    item = current()[key].find((t) => t.key === q.key)
   }
   return item
 }
@@ -1516,7 +1527,7 @@ async function modelQuestions() {
     const generated = mergeModelQuestions(rows, result)
     if (!generated.some((x) => x.generated)) throw Error('未取得可核对的题目，保留原有题库。')
     if (v !== current() || p !== project || inSession()) return
-    v.predicted = generated
+    v[docs.some((doc) => doc.brief) ? 'briefPredicted' : 'predicted'] = generated
     await save()
     render()
     toast('已核对并更新预测题。')
@@ -1615,6 +1626,7 @@ Object.assign(actions, {
   broken: brokenPrompt,
   'pick-deck': pickDeck,
   'old-version': viewVersion,
+  'original-doc': async (id) => previewDoc(await get('documents', id)),
   'preview-doc': (id) => previewDoc(docs.find((d) => d.id === id)),
   'preview-page': (x) => previewDoc(docs[0], +x),
   'open-record': openRecord,
@@ -1710,7 +1722,7 @@ Object.assign(actions, {
       action: item.hint,
       page: Math.max(
         0,
-        docs[0].pages.findIndex((p) => p.loc === item.ref?.loc),
+        docs[0].pages.findIndex((p) => p.loc === item.ref?.loc || p.refs?.some((r) => r.loc === item.ref?.loc)),
       ),
     })
   },

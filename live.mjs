@@ -1,4 +1,4 @@
-import { checkPause, confirmedTurn, TurnGuard } from './turns.mjs'
+import { checkPause, confirmedTurn, localDeadline, TurnGuard } from './turns.mjs'
 import {
   logStep, modelLabel, modelJournal, recentTurns, modelMaterial, judgeSources,
   assessTurn, validSource, retestContext, reconcileTurn,
@@ -179,6 +179,7 @@ export function preview({
   let spokenMs = 0, freshText = false, lastAudioAt = 0, lastTranscriptSeq = 0
   const handsFree = () => settings.autoAdvance && settings.asr && settings.mode !== 'text'
   let judgeFailures = 0
+  let thinking = false
   let remoteToken = '',
     remotePollTimer = null,
     remoteSeq = 0,
@@ -258,7 +259,7 @@ export function preview({
 
   const recordLabel = () =>
     settings.mode === 'video' ? '摄像头与麦克风' : settings.mode === 'audio' ? '仅麦克风' : '文字练习'
-  const info = () => `${esc(project.title)} / V${ver.number} · ${esc(deck.name)}`
+  const info = () => deck.brief ? `答辩节选 · ${esc(deck.pages[pg]?.title)}` : `${esc(project.title)} / V${ver.number} · ${esc(deck.name)}`
 
   function leaving() {
     guard.cancel()
@@ -460,14 +461,14 @@ export function preview({
           ${
             settings.mode !== 'text'
               ? `<div class="asr-block">
-                  <label class="tick"><input type="checkbox" id="transcribe" ${settings.asr ? 'checked' : ''} ${!capabilities.asr ? 'disabled' : ''}><span>本机语音转文字<small>${capabilities.asr ? '转写在后台进行，结束后可逐句回听、校对' : '本机识别组件尚未安装，安装后可离线识别语音'}</small></span></label>
+                  <label class="tick"><input type="checkbox" id="transcribe" ${settings.asr ? 'checked' : ''} ${!capabilities.asr ? 'disabled' : ''}><span>本机语音转文字<small>${capabilities.asr ? esc(capabilities.speech_engine || '本机识别') + ' · 转写保留到复盘，可回听校对' : '本机识别组件尚未安装，安装后可离线识别语音'}</small></span></label>
                   <label class="tick auto-option" id="auto-option">
                     <input type="checkbox" id="auto-advance" ${settings.autoAdvance && settings.asr ? 'checked' : ''} ${settings.asr ? '' : 'disabled'}>
-                    <span>免按键演练<small id="auto-required" ${settings.asr ? 'hidden' : ''}>开启本机语音转文字后可自动进入问答和下一题。</small><small id="auto-help" ${settings.asr ? '' : 'hidden'}>${connection ? '停顿后由评委模型判断是否说完，接着说会取消判断。可能增加模型请求。' : '本机结合收尾语、发言内容和停顿判断。'}可说“汇报完毕”或“回答完毕”。本场结束后自动保存并进入复盘。</small></span>
+                    <span>免按键演练<small id="auto-required" ${settings.asr ? 'hidden' : ''}>开启本机语音转文字后可自动进入问答和下一题。</small><small id="auto-help" ${settings.asr ? '' : 'hidden'}>${connection ? '停顿后由评委判断。本机确认收尾时会先收住本轮发言，再等评委出题。可能增加模型请求。' : '本机结合收尾语、发言内容和停顿判断。'}可说“汇报完毕”或“回答完毕”。本场结束后自动保存并进入复盘。</small></span>
                   </label>
                   ${
-                    !capabilities.asr
-                      ? `<div class="asr-install-box"><p>安装一次即可使用本地 Whisper 识别。模型与录音都在本机处理，不依赖外部语音识别服务。</p>${btn('install-asr', asrInstallText && asrInstallText.includes('安装') ? '正在安装…' : '安装本机语音识别（约 200 MB）', 'soft', '', `id="install-asr-btn" ${asrInstallText && asrInstallText.includes('正在') ? 'disabled' : ''}`)}<small id="asr-install-state" role="status">${esc(asrInstallText || '也可以关闭本机转写，直接在下方输入文字练习。')}</small></div>`
+                    !capabilities.sensevoice
+                      ? `<div class="asr-install-box"><p>${capabilities.asr ? '当前语音识别可继续使用，也可安装中文增强模型。' : '安装后可在本机离线识别中文讲话，录音留在本机。'}</p>${btn('install-asr', asrInstallText.startsWith('正在') ? '正在安装…' : '安装中文识别 SenseVoice（约 260 MB）', 'soft', '', `id="install-asr-btn" ${asrInstallText && asrInstallText.includes('正在') ? 'disabled' : ''}`)}<small id="asr-install-state" role="status">${esc(asrInstallText || '无需外部语音接口。')}</small></div>`
                       : ''
                   }
                 </div>
@@ -813,7 +814,9 @@ export function preview({
           const st = await (await fetch('/asr/status')).json()
           asrInstallText = st.error || st.stage || (st.ready ? '本机语音识别已就绪' : '')
           if ($('asr-install-state')) $('asr-install-state').textContent = asrInstallText
-          if (st.ready) {
+          if (st.ready && st.enhanced && !st.installing) {
+            capabilities.speech_engine = st.engine
+            capabilities.sensevoice = true
             capabilities.asr = true
             settings.asr = true
             if ($('transcribe')) {
@@ -956,11 +959,11 @@ export function preview({
     }
     guard.cancel()
     if (phase === 'talk') {
-      freshText = false
       readTyped()
       current.to = stamp()
     }
     pg = n
+    if (deck.brief && stage.querySelector('.live-meta')) stage.querySelector('.live-meta').innerHTML = info()
     markPage()
     if (phase === 'talk') newTalk()
     if (phase !== 'talk' && !s.zoom && ['answer', 'asking'].includes(phase)) {
@@ -1017,6 +1020,7 @@ export function preview({
     $('time-left').classList.toggle('late', left < 0)
     if ($('elapsed')) $('elapsed').textContent = clock(now)
     updateMicStatus()
+    if ($('pending-judge')) $('pending-judge').hidden = !guard.pending?.judging
     if (handsFree()) checkHandoff(now).catch((err) => {
       if (!ending && phase !== 'interrupted') problem(reason(err))
     })
@@ -1034,7 +1038,7 @@ export function preview({
     const speakerNames = namesFor(settings)
     const currentSpeakerName = s.speakers.at(-1)?.who || speakerNames[0] || ''
     const left = remainingTime(phase === 'interrupted' ? s.duration : stamp())
-    const outline = ver.outline?.[pg] ?? deck.pages[pg]?.title ?? ''
+    const outline = (deck.brief ? ver.briefOutline : ver.outline)?.[pg] ?? deck.pages[pg]?.title ?? ''
     return fetch('/remote/state', {
       signal: timeoutSignal(5000),
       method: 'POST',
@@ -1115,6 +1119,10 @@ export function preview({
     poll()
   }
 
+  function thinkingIndicator() {
+    return `<span class="judge-thinking" role="status"><span class="thought-pulse" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>评委思考中</span>`
+  }
+
   function drawLive() {
     const draft = $('manual-answer')?.value
     const talking = phase === 'talk'
@@ -1164,7 +1172,7 @@ export function preview({
             <h1 id="question" class="${longQuestion > 110 ? 'extra-long' : longQuestion > 55 ? 'long' : ''}">${esc(current.q)}</h1>
           </div>
         </section>`
-      : loading ? '<div class="judge-stage between-turns" role="status" aria-label="请稍候"><span></span><span></span><span></span></div>'
+      : loading ? `<div class="judge-stage between-turns">${thinking ? thinkingIndicator() : '<div class="loading-ring" role="status" aria-label="请稍候"></div>'}</div>`
       : `<div class="judge-stage procedural-card"><div class="procedural">
           <h2>${esc(lastError || title)}</h2>
           <p>${broken ? '已保存的片段不会丢失，确认结束后可在复盘中查看。' : phase === 'ready-to-end' ? '本场仍在计时，确认结束后开始生成复盘。' : phase === 'error' ? (retryKind === 'transcribe' ? '已识别出的文字都已保留。可重试未完成的片段；跳过只跳过本次失败音频，后续回答仍会继续语音识别。' : '暂时取不到评委的下一问。可以重试，或改用本地规则继续本场。') : '正在处理本段发言。'}</p>
@@ -1180,6 +1188,7 @@ export function preview({
         <div class="live-clock"><span>${title}</span><strong id="time-left"></strong>${talking ? '<small id="time-note">汇报剩余时间</small>' : ''}</div>
         <div class="line live-right">${btn('remote-pair', icon('phone') + (remoteToken ? '遥控已开启' : '手机遥控'), 'soft')}${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
       </header>
+      ${canType && handsFree() ? `<div id="pending-judge" hidden>${thinkingIndicator()}</div>` : ''}
       <div class="video-note" id="video-note" ${cameraLost ? '' : 'hidden'}>摄像头画面中断，麦克风与录音仍在继续，不影响语音问答。</div>
       <div class="scene ${talking ? 'scene-talk' : 'scene-qa'} ${!talking && s.zoom ? 'magnified' : ''}">
         ${talking ? '' : judge}
@@ -1306,7 +1315,7 @@ export function preview({
         const validParts = job.parts.filter((p) => (p.ref.asrGen || 0) === p.gen)
         const cues = alignTranscript(s, validParts, result.segments || [], job.segment.from)
         if (job.segment.token === captureToken && job.seq === asrQueued) {
-          freshText = cues.some((c) => c.text.trim())
+          freshText = cues.some((c) => c.text.trim()) || (freshText && job.segment.speechMs < 400)
           lastTranscriptSeq = job.seq
         }
         s.cues.push(...cues)
@@ -1330,8 +1339,10 @@ export function preview({
     if (!settings.asr || settings.mode === 'text' || s.settings.mode === 'text') return
     const parts = jobPartsFor(seg)
     if (!parts.length) return
+    // A tap can straddle two 100 ms batches. Keep the last transcript and its
+    // pending decision unless we have enough new audio to recognize speech.
+    if (freshText && seg.speechMs < 230) return
     guard.cancel()
-    freshText = false
     const job = { segment: seg, parts, seq: ++asrQueued }
     asrTail = asrTail
       .then(async () => {
@@ -1379,8 +1390,9 @@ export function preview({
       version: ver.id,
       versionNumber: ver.number,
       deck: deck.id,
+      briefs: Object.fromEntries(docs.filter((d) => d.brief).map((d) => [d.id, d.pages])),
       created: Date.now(),
-      settings: { ...structuredClone(settings), autoAdvance: handsFree() },
+      settings: { ...structuredClone(settings), autoAdvance: handsFree(), speechEngine: settings.asr ? capabilities.speech_engine : null },
       target: target || null,
       first: first || null,
       weak,
@@ -1412,13 +1424,13 @@ export function preview({
     recorder = new Recorder(s, settings.mode === 'text' ? null : stream, mic, problem)
     recorder.onSegment = onAudioSegment
     recorder.onLevel = onMicLevel
-    recorder.onSpeech = (ms) => {
+    recorder.onSpeech = (ms, sustained) => {
+      spokenMs += ms
+      if (sustained < 230 && freshText) return
       if (guard.pending) {
         logStep(s, stamp(), '继续发言', { segment: current?.id, reason: '已取消上一段的接续判断' })
         guard.cancel()
       }
-      freshText = false
-      spokenMs += ms
       lastVoiceAt = stamp()
     }
     recorder.onVideoEnded = onLiveVideoEnded
@@ -1460,7 +1472,8 @@ export function preview({
     }
   }
 
-  function transition(text) {
+  function transition(text, waitingForJudge = false) {
+    thinking = waitingForJudge
     phase = 'preparing'
     lastError = text
     drawLive()
@@ -1515,10 +1528,10 @@ export function preview({
     if (guard.pending || guard.checked === lastTranscriptSeq || !canAdvance()) return
     const talk = phase === 'talk'
     const chapter = target?.mode === 'chapter'
-    const tail = (talk ? s.segments.slice(-6).map((c) => c.text).join(' ') : current.text).trim().slice(-600)
+    const tail = (talk ? s.segments.filter((c) => c.text).slice(-6).map((c) => c.text).join(' ') : current.text).trim().slice(-600)
     const input = {
       phase, tail, quietMs: now - lastVoiceAt, spokenMs, elapsedMs: now - (talk ? 0 : current.answerAt),
-      lastPage: pg === deck.pages.length - 1, overdue: remainingTime(now) <= 0, chapter, cloud: !!connection,
+      lastPage: pg === deck.pages.length - 1 || (!!deck.brief && s.pages.length === 1), overdue: remainingTime(now) <= 0, chapter, cloud: !!connection,
     }
     const mode = checkPause(input)
     if (mode === 'hold') return
@@ -1550,41 +1563,57 @@ export function preview({
         const model = modelLabel(connection)
         const deadline = connection.kind === 'codex' ? 30000 : 15000
         const signal = timeoutSignal(talk || remaining <= 0 ? deadline : Math.min(deadline, remaining * 1000), ticket.controller.signal)
-        try {
+        ticket.judging = true
+        if ($('pending-judge')) $('pending-judge').hidden = false
+        logStep(s, now, '等待评委判断', { segment: part.id, model })
+        // While listening the request is speculative. If local speech ends first,
+        // reuse this very request instead of paying for a second judge call.
+        const pending = (async () => {
           await recorder.ensureServer(signal)
-          if (!valid()) return
-          const result = await studio(s, 'handoff', {
+          if (signal.aborted) throw signal.reason
+          return studio(s, 'handoff', {
             ...judgeInput(copy, plan, sources, remaining),
             turn: { phase: chapter ? 'chapter' : phase, tail, page: pg + 1, pages: deck.pages.length,
               quietMs: Math.round(input.quietMs), elapsedMs: Math.round(input.elapsedMs), overdue: input.overdue },
           }, null, signal)
-          if (!valid()) return
-          if (result?.handoff?.status === 'wait') judgeFailures = 0
-          if (!confirmedTurn(result, tail)) {
-            logStep(s, stamp(), '继续聆听', { segment: part.id, model, ms: stamp() - now,
-              reason: result?.handoff?.status === 'wait' ? '发言尚未结束' : '未取得可核对的收尾原话' })
-            guard.finish(ticket)
-            await persist().catch(problem)
-            return
-          }
+        })().then((result) => ({ result }), (error) => ({ error }))
+        const localAt = localDeadline(input)
+        const waitMs = Math.max(0, localAt - input.quietMs)
+        let timerId
+        const reply = Number.isFinite(waitMs)
+          ? await Promise.race([pending, new Promise((resolve) => { timerId = setTimeout(() => resolve(null), waitMs) })])
+          : await pending
+        clearTimeout(timerId)
+        // Wait out short input spikes without losing a reply. Sustained speech
+        // invalidates this ticket synchronously in recorder.onSpeech.
+        while (guard.current(ticket) && recorder.heardSpeech && stamp() - lastAudioAt < 1000)
+          await new Promise((resolve) => setTimeout(resolve, 80))
+        if (!valid()) return
+        if (!reply) {
+          prepared = { pending, started: now, sources, tail }
+        } else if (reply.result?.handoff?.status === 'wait') {
+          judgeFailures = 0
+          logStep(s, stamp(), '继续聆听', { segment: part.id, model, ms: stamp() - now, reason: '发言尚未结束' })
+          guard.finish(ticket)
+          await persist().catch(problem)
+          return
+        } else if (confirmedTurn(reply.result, tail)) {
           source = model
           judgeFailures = 0
-          prepared = { result, started: now, sources }
-        } catch {
-          if (!valid()) return
+          prepared = { result: reply.result, started: now, sources }
+        } else {
           if (++judgeFailures >= 2) connection = null
+          ticket.judging = false
           logStep(s, stamp(), '接续判断回退', { segment: part.id, model, ms: stamp() - now,
-            reason: '评委暂时不可用，改用本机收尾判断。' })
-          // Re-evaluate after the longer local pause, without another cloud call.
-          const fallback = () => checkPause({ ...input, quietMs: stamp() - lastVoiceAt, cloud: false })
-          while (valid() && fallback() === 'hold' && stamp() - lastVoiceAt < 5800)
-            await new Promise((resolve) => setTimeout(resolve, 150))
-          if (!valid()) return
-          if (fallback() === 'hold') {
+            reason: reply.error ? '评委暂时不可用' : '未取得可核对的收尾原话' })
+          if (!Number.isFinite(localAt)) {
             guard.finish(ticket)
             await persist().catch(problem)
             return
           }
+          while (valid() && stamp() - lastVoiceAt < localAt)
+            await new Promise((resolve) => setTimeout(resolve, 120))
+          if (!valid()) return
           prepared = { localOnly: true }
         }
       }
@@ -1600,6 +1629,7 @@ export function preview({
       await endTurn(false, prepared || { explicit: true })
     } finally {
       guard.finish(ticket, false)
+      if ($('pending-judge') && !guard.pending?.judging) $('pending-judge').hidden = true
     }
   }
 
@@ -1610,14 +1640,26 @@ export function preview({
     const local = proposeQuestion(bank, s, stamp())
     let next = local
     const canProbe = last && !last.skipped && last.text && last.depth < 2 && last.judgment?.status === 'resolved'
-    if (!timedOut() && connection && !prepared?.localOnly && (local || canProbe || prepared?.result)) {
+    if (!timedOut() && connection && !prepared?.localOnly && (local || canProbe || prepared?.result || prepared?.pending)) {
       const model = modelLabel(connection)
       const started = prepared?.started ?? stamp()
       const proposed = local?.parent ? 'follow' : local ? 'new' : 'finish'
       const sources = prepared?.sources || judgeSources(bank, local, last)
-      transition(last ? '评委正在核对上一轮证据' : '评委正在核对汇报与材料')
+      transition('评委思考中', true)
       try {
         let result = prepared?.result
+        if (prepared?.pending) {
+          const response = await prepared.pending
+          if (id !== request || ending || phase === 'interrupted') return
+          if (response.error) throw response.error
+          result = response.result
+          if (!confirmedTurn(result, prepared.tail)) {
+            // A late or ungrounded decision cannot replace a local question.
+            logStep(s, stamp(), '本机接续', { segment: last?.id, model, ms: stamp() - started, reason: '本机已收到完整发言，使用本地候选问题。' })
+            if (timedOut() || !local) return completeQA()
+            return pose(local)
+          }
+        }
         if (!result) {
           logStep(s, started, '请求评委', { model, segment: last?.id, proposed, source: local?.item.id, question: local?.q })
           await persist().catch(problem)
@@ -1643,7 +1685,7 @@ export function preview({
         }
         const anchored = validSource(result, sources, last)
         if (anchored) next = acceptJudge(result, next, bank, s)
-        if (prepared?.result && result.action === 'finish' && last && assessment && !next?.parent)
+        if (prepared && result.action === 'finish' && last && assessment && !next?.parent)
           next = null
         logStep(s, stamp(), next?.generated ? '采用云端问题' : next ? '保留本地问题' : '结束出题', {
           model, segment: last?.id, proposed: result.action, chosen: next ? (next.parent ? 'follow' : 'new') : 'finish',

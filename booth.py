@@ -21,7 +21,7 @@ from collections import deque
 from pathlib import Path
 
 import paths
-from research.media import HOME, model_path, ready
+from research.media import HOME, model_path, ready as whisper_ready
 from research.provider import ResearchError, object_schema
 
 ROOT = Path(__file__).resolve().parent
@@ -104,8 +104,25 @@ class _ReplyError(Exception):
     pass
 
 
+def use_sensevoice():
+    engine = os.getenv("DAL_ASR_ENGINE", "auto").lower()
+    prefer = engine == "sensevoice" or (
+        engine == "auto" and not os.getenv("RESEARCH_ASR_MODEL")
+        and os.getenv("DAL_ASR_LANGUAGE", "zh").lower() == "zh"
+    )
+    return prefer and paths.sensevoice_ready_at(paths.sensevoice_dir())
+
+
+def ready():
+    return use_sensevoice() or whisper_ready()
+
+
+def speech_engine():
+    return "SenseVoice" if use_sensevoice() else "Whisper" if whisper_ready() else ""
+
+
 class LocalTranscriber:
-    """Owns one warm Whisper worker so consecutive answers do not reload the model."""
+    """One warm, isolated worker shared across turns."""
 
     def __init__(self):
         self.lock = threading.RLock()
@@ -147,7 +164,7 @@ class LocalTranscriber:
                 "-I",
                 str(ROOT / "speech.py"),
                 "--worker",
-                str(paths.media_dir()),
+                str(target) if (Path(target) / "model.int8.onnx").is_file() else str(paths.media_dir()),
                 str(target),
             ],
             stdin=subprocess.PIPE,
@@ -189,7 +206,7 @@ class LocalTranscriber:
             last = None
             for _ in range(2):
                 try:
-                    target = str(model_path().resolve())
+                    target = str((paths.sensevoice_dir() if use_sensevoice() else model_path()).resolve())
                     if (
                         self.proc is None
                         or self.proc.poll() is not None
@@ -250,7 +267,7 @@ def _converter():
 def transcribe(data):
     if not ready():
         raise StateError(
-            "本机语音模型尚未安装。请在设备检查页点击“安装本机语音识别”，或运行 python prepare_media.py。"
+            "本机语音模型尚未安装。请在设备检查页点击“安装本机语音识别”，或运行 python prepare_sensevoice.py。"
             + (f"\n{ASR_INSTALL['error']}" if ASR_INSTALL["error"] else "")
         )
     if len(data) < 45 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
@@ -278,6 +295,8 @@ ASR_INSTALL_LOCK = threading.Lock()
 def asr_install_status():
     return {
         "ready": ready(),
+        "engine": speech_engine(),
+        "enhanced": paths.sensevoice_ready_at(paths.sensevoice_dir()),
         "installing": ASR_INSTALL["installing"],
         "stage": ASR_INSTALL["stage"],
         "error": ASR_INSTALL["error"],
@@ -286,9 +305,9 @@ def asr_install_status():
 
 def start_asr_install():
     with ASR_INSTALL_LOCK:
-        if ASR_INSTALL["installing"] or ready():
+        if ASR_INSTALL["installing"] or paths.sensevoice_ready_at(paths.sensevoice_dir()):
             return asr_install_status()
-        ASR_INSTALL.update(installing=True, stage="正在下载并安装语音组件（约 200 MB）…", error="")
+        ASR_INSTALL.update(installing=True, stage="正在下载并安装中文语音识别组件…", error="")
 
         def work():
             last_line = ""
@@ -301,7 +320,7 @@ def start_asr_install():
                     "HF_HUB_DISABLE_SYMLINKS_WARNING": "1",
                 }
                 proc = subprocess.Popen(
-                    [sys.executable, "-B", str(ROOT / "prepare_media.py")],
+                    [sys.executable, "-B", str(ROOT / "prepare_sensevoice.py")],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -316,13 +335,15 @@ def start_asr_install():
                     if line:
                         last_line = line[-240:]
                     if "Downloading" in line:
-                        ASR_INSTALL["stage"] = "正在下载依赖与 Whisper 模型…"
-                    elif "本地语音模型加载成功" in line:
+                        ASR_INSTALL["stage"] = "正在下载 SenseVoice 依赖…"
+                    elif line.startswith("正在"):
+                        ASR_INSTALL["stage"] = line[:100]
+                    elif "本机中文识别已就绪" in line:
                         ASR_INSTALL["stage"] = "正在完成配置…"
                 code = proc.wait(timeout=1200)
                 if last_line:
                     install_detail = f"\n错误摘要：{last_line}"
-                if code == 0 and ready():
+                if code == 0 and paths.sensevoice_ready_at(paths.sensevoice_dir()):
                     ASR_INSTALL.update(stage="本机语音识别已就绪", error="")
                 else:
                     ASR_INSTALL.update(stage="", error="安装未完成，请检查网络或代理设置后在应用内重试。" + install_detail)
@@ -451,15 +472,16 @@ def _dir_size_mb(path: Path) -> float:
 
 
 def engine_inventory() -> dict:
+    directory = paths.sensevoice_dir() if use_sensevoice() else paths.media_dir()
     return {
         "profile": device_profile(),
         "storage": paths.storage_summary(),
         "engines": [
             {
                 "id": "asr",
-                "name": "本机语音识别（Whisper base）",
-                "path": str(paths.media_dir()),
-                "size_mb": _dir_size_mb(paths.media_dir()),
+                "name": "本机语音识别" + (f"（{speech_engine()}）" if ready() else ""),
+                "path": str(directory),
+                "size_mb": _dir_size_mb(directory),
                 "install_url": "/asr/install",
                 "status_url": "/asr/status",
                 **asr_install_status(),

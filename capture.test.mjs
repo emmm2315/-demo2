@@ -63,6 +63,14 @@ test('adaptive VAD learns high background noise and still emits on sustained sil
   assert.equal(decision.hardCut, false)
 })
 
+test('loud onsets do not teach the gate to drop the softer words that follow', () => {
+  const vad = createVadState()
+  assert(stepVad(vad, 0.31, 100, 100).speech)
+  assert.equal(vad.noiseFloor, 0.005)
+  assert(stepVad(vad, 0.012, 100, 200).speech)
+  assert.equal(stepVad(vad, 0.001, 100, 300).emit, false)
+})
+
 test('adaptive VAD picks up speech above a low noise floor', () => {
   const vad = createVadState()
   vad.noiseFloor = 0.004

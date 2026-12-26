@@ -317,6 +317,7 @@ def run(browser, base, clips):
         t.wait_for_selector("#assessment", timeout=20000)
     assert not errors, errors
     context.close()
+    print("ENGINE:", s["settings"].get("speechEngine"), flush=True)
     print("LIVE_TRANSCRIPTS:", recognized_live, flush=True)
     print("QA_TEXTS:", qa_texts, flush=True)
 
@@ -327,7 +328,7 @@ if __name__ == "__main__":
         print("SKIP: Microsoft Huihui (zh-CN) SAPI voice is not installed.")
         raise SystemExit(0)
     if not booth.ready():
-        print("SKIP: local Whisper model is not installed (run prepare_media.py).")
+        print("SKIP: install local speech recognition first (prepare_sensevoice.py or prepare_media.py).")
         raise SystemExit(0)
 
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
@@ -377,4 +378,4 @@ if __name__ == "__main__":
                     browser.close()
                 http.shutdown()
         booth.ASR_WORKER.close()
-    print("PASS: offline Whisper, automatic presentation and answer turns, and camera-drop resilience")
+    print("PASS: offline local ASR, automatic presentation and answer turns, and camera-drop resilience")

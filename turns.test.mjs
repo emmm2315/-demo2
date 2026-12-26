@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { TurnGuard, checkPause, confirmedTurn } from './turns.mjs'
+import { TurnGuard, checkPause, confirmedTurn, localDeadline } from './turns.mjs'
 import { Recorder } from './capture.mjs'
 
 const defaults = { quietMs: 9000, spokenMs: 12500, elapsedMs: 20000, lastPage: true, cloud: true }
@@ -72,4 +72,22 @@ test('a new microphone batch during final flush cannot be cut by an old completi
   assert.equal(recorder.active, true)
   await recorder.endAudio()
   assert.equal(recorder.active, false)
+})
+
+test('natural Mandarin endings work even when the transcription includes a trailing address', () => {
+  for (const words of ['我们这个问题已经回答完成了，老师。', '我的回答结束了。', '谢谢老师。嗯。', '这一题我答完了。'])
+    assert.equal(pause('answer', words, { quietMs: 800 }), 'explicit', words)
+  for (const words of ['我已经讲完了。', '现在可以进入问答环节。', '汇报完成。'])
+    assert.equal(pause('talk', words, { quietMs: 800 }), 'explicit', words)
+  for (const words of ['我还没说完。', '我们没有回答完。', '谢谢老师的提问。'])
+    assert.equal(pause('answer', words), 'hold', words)
+})
+test('slow cloud work cannot hold an otherwise complete local turn forever', () => {
+  const full = { ...defaults, quietMs: 1500, phase: 'answer', tail: '我们已经提供了全部测量数据。' }
+  assert.equal(localDeadline(full), 2750)
+  assert.equal(localDeadline({ ...full, tail: '我们目前使用的样本包括' }), Infinity)
+  const talk = { ...full, phase: 'talk', tail: '我们已经在四组相同配置的设备上试验了应用，结果与基线测试保持一致。' }
+  assert.equal(localDeadline(talk), 6500)
+  assert.equal(checkPause({ ...talk, cloud: false, quietMs: 5200 }), 'hold')
+  assert.equal(localDeadline({ ...talk, lastPage: false }), Infinity)
 })

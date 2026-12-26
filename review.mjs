@@ -368,7 +368,7 @@ export async function report({
       ${s.target?.mode === 'chapter' ? '' : `<div><small>问答 / 预算</small><b>${clock(qDuration)} / ${clock(s.settings.ask * 60000)}</b></div>`}
       <div><small>${mode === 'text' ? '发言语速（需语音）' : '有效发言语速'}</small><b>${mode === 'text' ? '未采集语音' : m.speed ? m.speed + ' 字/分钟' : '样本不足'}</b></div>
       <div><small>${mode === 'text' ? '口头语（需语音）' : '疑似口头语'}</small><b>${mode === 'text' ? '未采集语音' : m.fillers.length + ' 次' + (m.fillerRate ? ' · ' + m.fillerRate + ' 次/分' : '')}</b></div>
-      <div><small>转写置信度</small><b>${mode === 'text' ? '未采集语音' : m.clarity != null ? m.clarity + '%' + (m.unclearCues.length ? ' · ' + m.unclearCues.length + ' 处待回听' : '') : '暂无转写样本'}</b></div>
+      <div><small>转写置信度${s.settings.speechEngine ? ' · ' + esc(s.settings.speechEngine) : ''}</small><b>${mode === 'text' ? '未采集语音' : m.clarity != null ? m.clarity + '%' + (m.unclearCues.length ? ' · ' + m.unclearCues.length + ' 处待回听' : '') : s.settings.speechEngine === 'SenseVoice' ? '当前模型未提供' : '暂无转写样本'}</b></div>
       </div>
       <div class="pair details-pair"><div><h3>章节用时</h3>${m.pageTime.map((r) => `<div class="times-row"><span>${esc(r.title)}</span><b>${clock(r.seconds * 1000)} · ${r.pct}%</b><i style="width:${r.pct}%"></i></div>`).join('') || '<p>本次只练问答。</p>'}</div>
       ${
