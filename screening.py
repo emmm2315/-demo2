@@ -7,10 +7,11 @@ import sys
 from pathlib import Path
 
 
-def ranges(samples):
+def ranges(samples, interval_ms=950):
+    max_gap = max(1400, interval_ms + 450)
     groups = []
     for t, kind in samples:
-        if groups and groups[-1]["kind"] == kind and t - groups[-1]["to"] <= 1400:
+        if groups and groups[-1]["kind"] == kind and t - groups[-1]["to"] <= max_gap:
             groups[-1]["to"] = t
         else:
             groups.append({"kind": kind, "from": t, "to": t})
@@ -166,7 +167,7 @@ def run(path, *, interval_ms=None, parallel=None, vision_dir=None):
     return {
         "samples": len(samples),
         "to": samples[-1][0] if samples else 0,
-        "ranges": ranges(samples)[:40],
+        "ranges": ranges(samples, step)[:40],
         "multi": sum(x == "group" for _, x in samples),
         "pose": True,
         "interval_ms": step,
@@ -175,4 +176,7 @@ def run(path, *, interval_ms=None, parallel=None, vision_dir=None):
 
 
 if __name__ == "__main__":
-    Path(sys.argv[2]).write_text(json.dumps(run(sys.argv[1]), ensure_ascii=False), encoding="utf8")
+    options = {}
+    if len(sys.argv) >= 6:
+        options = {"interval_ms": int(sys.argv[4]), "parallel": sys.argv[5] == "1"}
+    Path(sys.argv[2]).write_text(json.dumps(run(sys.argv[1], **options), ensure_ascii=False), encoding="utf8")

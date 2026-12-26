@@ -132,6 +132,16 @@ def run(browser, base, clips):
     errors = []
     t.on("pageerror", lambda e: errors.append(str(e)))
 
+    def log_failed_studio(response):
+        if response.status >= 400 and "/studio/" in response.url:
+            try:
+                detail = response.text()
+            except Exception as exc:  # noqa: BLE001 - diagnostics must not hide the original failure
+                detail = f"<无法读取响应：{exc}>"
+            print(f"STUDIO_HTTP {response.status} {response.url}: {detail}", flush=True)
+
+    t.on("response", log_failed_studio)
+
     t.add_init_script(
         """
         window.__audioCtx = null
@@ -163,6 +173,14 @@ def run(browser, base, clips):
             g.fillStyle = '#2563eb'; g.fillRect(0, 0, 320, 180)
             const vs = canvas.captureStream(15)
             window.__videoTrack = vs.getVideoTracks()[0]
+            const track = window.__videoTrack
+            const render = () => {
+              if (track.readyState === 'ended') return
+              g.fillStyle = '#fff'
+              g.fillRect(Math.floor(performance.now() / 50) % 320, 0, 1, 180)
+              requestAnimationFrame(render)
+            }
+            render()
             tracks.push(window.__videoTrack)
           }
           return new MediaStream(tracks)
@@ -183,11 +201,15 @@ def run(browser, base, clips):
           gain.gain.value = 1.5
           source.connect(gain)
           gain.connect(window.__dest)
-          source.start()
-          return source.buffer.duration
+          return new Promise(resolve => {
+            source.onended = () => resolve()
+            source.start()
+          })
         }
         window.__dropCamera = () => {
-          if (window.__videoTrack) window.__videoTrack.dispatchEvent(new Event('ended'))
+          if (!window.__videoTrack) throw new Error('Missing synthetic camera')
+          window.__videoTrack.stop()
+          window.__videoTrack.dispatchEvent(new Event('ended'))
         }
         """
     )
@@ -211,7 +233,7 @@ def run(browser, base, clips):
     assert t.input_value("#capture-mode") == "video", "saved text mode must not default the next session off voice"
     assert t.is_checked("#transcribe") and not t.is_disabled("#transcribe")
 
-    t.select_option("#capture-mode", "audio")
+    t.select_option("#capture-mode", "video")
     t.click("#test-device")
     t.wait_for_function("document.querySelector('#device-info')?.textContent.includes('就绪')")
     assert t.is_checked("#transcribe") and not t.is_disabled("#transcribe")
@@ -220,7 +242,11 @@ def run(browser, base, clips):
     t.check("#consent")
     assert not t.is_disabled("#begin-take")
     t.click("#begin-take")
-    t.wait_for_selector(".record-state.recording")
+    try:
+        t.wait_for_selector(".record-state.recording", timeout=15000)
+    except Exception:
+        print("Recording failed", errors, t.inner_text("body")[-650:], flush=True)
+        raise
     t.evaluate("names => window.__loadClips(names)", list(clips.keys()))
     t.wait_for_function("Object.keys(window.__clips).length === 4")
 
@@ -248,16 +274,15 @@ def run(browser, base, clips):
         recognized_live.append(live_text)
         if name == "a1":
             t.evaluate("() => window.__dropCamera()")
-            t.wait_for_timeout(300)
+            t.wait_for_selector("#video-note:visible")
             assert t.locator("#question").count() == 1, "camera drop must not abort Q&A"
             assert t.is_visible("#reply")
         t.click("#reply")
         t.wait_for_function(
-            "(prev) => document.querySelector('#question') && document.querySelector('#question').textContent !== prev || !document.querySelector('#question')",
+            "(prev) => (document.querySelector('#reply') && document.querySelector('#question')?.textContent !== prev) || document.querySelector('.procedural-actions [data-op=end-defense]')",
             arg=old_q,
             timeout=30000,
         )
-        t.wait_for_timeout(200)
 
     history = t.evaluate(
         """async()=>{ const {list}=await import('./library.mjs'); return list('sessions') }"""
@@ -266,6 +291,7 @@ def run(browser, base, clips):
     s = history[0]
     qa = [x for x in s["segments"] if x["kind"] == "qa"]
     asr_cues = [c for c in s["cues"] if c["source"] == "asr"]
+    assert s.get("deviceNotes") and not s.get("interrupted"), s.get("deviceNotes")
     assert s["settings"]["asr"] is True, "transcription must remain enabled after answers"
     assert not s.get("asrIncomplete"), s.get("asrIncomplete")
     assert len(asr_cues) >= 2, f"expected live ASR cues, got {s['cues']}"
@@ -280,7 +306,14 @@ def run(browser, base, clips):
 
     if t.is_visible("#end-defense"):
         t.click("#end-defense")
-        t.click("#modal-submit")
+        if s["settings"].get("vision"):
+            with t.expect_response("**/studio/screen", timeout=90000) as pending:
+                t.click("#modal-submit")
+            visual = pending.value.json()
+            assert visual.get("interval_ms") == booth.device_profile()["limits"]["vision_interval_ms"], visual
+            print("VISION:", visual, flush=True)
+        else:
+            t.click("#modal-submit")
         t.wait_for_selector("#assessment", timeout=20000)
     assert not errors, errors
     context.close()

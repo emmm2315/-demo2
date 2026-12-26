@@ -65,13 +65,13 @@ export function inSession() {
 export function forceStop() {
   active?.shutdown()
 }
-export function syncTake(s) {
+export function syncTake(s, concurrency = 3) {
   if (!s.confirmed) return Promise.resolve()
   const existing = inFlightSyncs.get(s.id)
   if (existing) return existing
   const task = (async () => {
     try {
-      await sendRecording(s, capabilities.profile?.limits?.sync_concurrency || 3)
+      await sendRecording(s, concurrency)
       s.synced = true
     } catch {
       s.synced = false
@@ -1817,7 +1817,7 @@ export function preview({
           s.confirmed = true
           s.endedAt = Date.now()
           await persist()
-          syncTake(s)
+          syncTake(s, capabilities.profile?.limits?.sync_concurrency || 3)
           shutdown()
           await finished(s, connection)
         } catch {

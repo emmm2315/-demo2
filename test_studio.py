@@ -104,6 +104,12 @@ class StudioCase(unittest.TestCase):
         )
         self.assertEqual(ranges([(n * 1000, "group") for n in range(8)]), [])
 
+    def test_eco_sampling_keeps_sustained_poses_but_splits_missing_intervals(self):
+        samples = [(t, "lean") for t in (0, 1940, 3870, 5800)]
+        self.assertEqual(ranges(samples, 1900), [{"kind": "lean", "from": 0, "to": 5800}])
+        self.assertEqual(ranges(samples[:2] + samples[3:], 1900), [])
+        self.assertEqual(ranges(samples, 950), [])
+
     def test_pose_rules_require_visible_landmarks_and_sustained_actions(self):
         landmarks = [SimpleNamespace(x=0.5, y=0.5, visibility=1.0) for _ in range(33)]
         landmarks[11] = SimpleNamespace(x=0.40, y=0.30, visibility=1.0)
@@ -927,6 +933,112 @@ class StudioCase(unittest.TestCase):
                     frozen.replace("huggingface.co", "hf-mirror.com"),
                 )
                 self.assertFalse(prepare_media.use_mirror())
+
+
+import http.client
+import http.server
+import threading
+import urllib.parse
+
+import benchmark
+import server as server_module
+
+
+class EngineRemoteBenchmarkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server_module.Handler)
+        cls.httpd.daemon_threads = True
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.origin = f"http://127.0.0.1:{cls.httpd.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=3)
+
+    def request(self, method, path, payload=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
+        body = None
+        headers = {}
+        if payload is not None:
+            body = json.dumps(payload).encode("utf-8")
+            headers = {"Content-Type": "application/json", "Origin": self.origin}
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        result = json.loads(response.read().decode("utf-8"))
+        status = response.status
+        connection.close()
+        return status, result
+
+    def test_engines_inventory_endpoint(self):
+        status, result = self.request("GET", "/engines")
+        self.assertEqual(status, 200)
+        self.assertIn("profile", result)
+        self.assertIn("storage", result)
+        engines = {engine["id"]: engine for engine in result["engines"]}
+        self.assertEqual(set(engines), {"asr", "vision", "ocr"})
+        for engine in engines.values():
+            self.assertIsInstance(engine["size_mb"], float)
+            self.assertIn("install_url", engine)
+            self.assertIn("status_url", engine)
+
+    def test_benchmark_report_markdown(self):
+        report = {
+            "generated_at": "2026-01-01T10:00:00+08:00",
+            "profile": {
+                "cpu_cores": 8,
+                "ram_gb": 16.0,
+                "gpu": False,
+                "tier": "standard",
+                "label": "标准档",
+                "limits": {
+                    "ocr_workers": 2,
+                    "ocr_max_pages": 24,
+                    "vision_interval_ms": 950,
+                    "vision_parallel": True,
+                    "sync_concurrency": 3,
+                },
+            },
+            "bigint": [
+                {"pairs": 1000, "elapsed_ms": 2.5},
+                {"pairs": 5000, "elapsed_ms": 12.5},
+            ],
+            "vision": {
+                "threads": 2,
+                "serial_ms": 100.0,
+                "parallel_ms": 53.5,
+                "speedup": 1.87,
+            },
+            "inventory": {
+                "storage": {"free_gb": 42.0},
+                "engines": [
+                    {
+                        "name": "本机语音识别（Whisper base）",
+                        "path": ".media",
+                        "size_mb": 148.2,
+                        "ready": True,
+                    }
+                ],
+            },
+        }
+        markdown = benchmark.format_markdown(report)
+        self.assertIn("标准档（standard）", markdown)
+        self.assertIn("BigInt 配对敏感性复算", markdown)
+        self.assertIn("5,000 对", markdown)
+        self.assertIn("1.87×", markdown)
+        self.assertIn("已装体积（MB）", markdown)
+
+    def test_benchmark_live_measurements(self):
+        report = benchmark.run_benchmark()
+        self.assertEqual([row["pairs"] for row in report["bigint"]], [1000, 5000])
+        for row in report["bigint"]:
+            self.assertGreaterEqual(row["elapsed_ms"], 0)
+        self.assertEqual(report["vision"]["threads"], 2)
+        self.assertGreater(report["vision"]["speedup"], 0)
+        self.assertIn(report["profile"]["label"], benchmark.format_markdown(report))
 
 
 if __name__ == "__main__":

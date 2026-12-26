@@ -620,6 +620,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if research.handle(self):
             return
+        if self.path == "/engines":
+            return self.reply(booth.engine_inventory())
         if self.path == "/config":
             return self.reply(training_options())
         if self.path == "/providers":

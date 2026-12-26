@@ -211,7 +211,8 @@ function go(which, part) {
 function header() {
   $('navigation').innerHTML = project ? navBtns() : ''
   $('account').innerHTML = project
-    ? `<button type="button" class="status-button" data-op="model" title="配置评委、研究与 Watch 模型"><span class="status-text">模型与云服务 · ${connectionName()}</span></button>
+    ? `<button type="button" class="status-button model-status" data-op="model" aria-label="模型与云服务，当前为${esc(connectionName())}" title="配置评委、研究与 Watch 模型">${icon('spark')}<span class="status-text"><span class="status-prefix">模型与云服务 · </span>${esc(connectionName())}</span></button>
+   <button type="button" class="status-button engine-status" data-op="engines" aria-label="管理端侧引擎" title="管理本机语音、姿态、OCR 引擎与算力档位">${icon('settings')}<span class="status-text">端侧引擎</span></button>
    <select id="project-picker" aria-label="切换项目">${projects.map((p) => opt(p.id, p.title, project.id)).join('')}<option value="__new">＋ 新建项目</option></select>
    ${ib('mobile-link', '手机连接与扫码', 'phone')}${ib('help', '使用说明', 'help')}`
     : `${btn('mobile-link', icon('phone') + '手机端', 'soft')}${btn('help', '使用说明', 'soft')}`
@@ -683,6 +684,90 @@ function home() {
  <article class="home-records"><div class="line between card-head-row"><div><small class="section-label">持续进步</small><h2>最近答辩</h2></div>${btn('nav', '全部记录', 'link', 'records')}</div>
   ${past ? sessionRow(past) : `<div class="record-empty">${icon('time')}<div><b>第一场复盘会出现在这里</b><p>完成答辩后，可回到原话、对应材料和每一个追问。</p></div></div>`}
  </article><div id="import-status" role="status"></div>`
+}
+async function enginesModal() {
+  let data = await fetch('/engines').then((r) => {
+    if (!r.ok) throw Error('无法读取本机引擎状态。')
+    return r.json()
+  })
+  let pollTimer = null
+  const engineList = () =>
+    Array.isArray(data.engines)
+      ? data.engines
+      : ['asr', 'vision', 'ocr'].map((id) => ({ id, ...(data.engines?.[id] || {}) }))
+  const profileMarkup = () => {
+    const p = data.profile || {}
+    const limits = p.limits || {}
+    const gpu = p.gpu_name || (p.gpu ? 'GPU 可用' : 'CPU 模式')
+    const sampleMs = p.vision_sample_ms ?? p.vision_interval_ms ?? limits.vision_interval_ms ?? '—'
+    const ocrWorkers = p.ocr_workers ?? limits.ocr_workers ?? '—'
+    const syncConcurrency = p.sync_concurrency ?? limits.sync_concurrency ?? '—'
+    return `<div><b>${esc(p.label || '本机硬件自适应画像')} · 自动适配</b><p>${esc(p.cpu_cores ?? '—')} 核 · ${esc(p.ram_gb ?? '—')} GB 内存 · ${esc(gpu)}</p><p>${esc(ocrWorkers)} 路 OCR · 视觉采样 ${esc(sampleMs)} ms · ${esc(syncConcurrency)} 路同步</p><small>用户数据目录：${esc(data.storage?.data_home || '—')}</small></div>`
+  }
+  const renderEngines = () => {
+    const list = engineList()
+    const root = document.querySelector('.engine-list')
+    if (root)
+      root.innerHTML = list
+        .map((e) => {
+          const id = e.id || e.key
+          const ready = e.ready === true || e.installed === true || ['ready', 'installed'].includes(e.status)
+          const installing = e.installing || e.status === 'installing'
+          const state = ready ? '已就绪' : installing ? '安装中' : e.error ? '需重试' : '未安装'
+          const name = e.name || e.label || { asr: '本机语音识别', vision: '本机姿态视觉', ocr: '本机 OCR' }[id] || id
+          const detail = installing ? e.stage : e.error || (ready ? '由本机处理，不上传原始音视频。' : '首次使用时安装，之后可离线运行。')
+          return `<section class="engine-card"><div class="line between"><b>${esc(name)}</b><span class="judge-tag ${ready ? 'resolved' : ''}">${state}</span></div><small>${e.size_mb ? `已占用 ${esc(e.size_mb)} MB` : '尚未占用引擎目录'}</small><p class="engine-stage ${e.error ? 'engine-error' : ''}">${esc(detail || '')}</p>${!ready && !installing && e.install_url ? `<button type="button" class="soft" data-engine-install="${esc(id)}" data-install-url="${esc(e.install_url)}">${e.error ? '重新安装' : '一键安装'}</button>` : ''}</section>`
+        })
+        .join('')
+    const profile = document.querySelector('[data-engine-profile]')
+    if (profile) profile.innerHTML = profileMarkup()
+    document.querySelectorAll('[data-engine-install]').forEach((button) => {
+      button.onclick = async () => {
+        button.disabled = true
+        button.textContent = '正在启动安装…'
+        try {
+          const r = await fetch(button.dataset.installUrl, { method: 'POST' })
+          if (!r.ok) throw Error('安装任务启动失败。')
+          await refresh()
+        } catch (error) {
+          button.disabled = false
+          button.textContent = '一键安装'
+          toast(error.message)
+        }
+      }
+    })
+    const installing = list.some((e) => e.installing || e.status === 'installing')
+    if (installing && !pollTimer)
+      pollTimer = setInterval(() => refresh().catch(() => {}), 1200)
+    if (!installing && pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+  const refresh = async () => {
+    if (!$('panel').open) return
+    const r = await fetch('/engines')
+    if (!r.ok) throw Error('无法刷新引擎状态。')
+    data = await r.json()
+    if (!$('panel').open) return
+    if (typeof capabilities !== 'undefined' && capabilities && data.capabilities)
+      Object.assign(capabilities, data.capabilities)
+    renderEngines()
+  }
+  if (typeof capabilities !== 'undefined' && capabilities && data.capabilities)
+    Object.assign(capabilities, data.capabilities)
+  modal(
+    '端侧引擎管理',
+    `<div class="engine-profile" data-engine-profile>${profileMarkup()}</div><div class="engine-list"></div><p class="engine-note"><small>引擎仅在本机运行。关闭面板不会取消已开始的安装，也不会继续在后台刷新状态。</small></p>`,
+    null,
+    '',
+    'wide-modal engines-modal',
+  )
+  $('panel').addEventListener('close', () => {
+    if (pollTimer) clearInterval(pollTimer)
+    pollTimer = null
+  }, { once: true })
+  renderEngines()
 }
 function records() {
   main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)}</small><h1>答辩记录</h1></div>${primaryAction()}</div>
@@ -1403,6 +1488,7 @@ Object.assign(actions, {
     render(false)
   },
   'model-bank': modelQuestions,
+  engines: enginesModal,
   'open-audit': () => $('audit-entry').click(),
   'export-qa': () =>
     download(

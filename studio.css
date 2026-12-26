@@ -681,12 +681,10 @@ body.parsing #site {
   color: var(--ink-secondary);
   white-space: nowrap;
 }
-.status-button::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #16966a;
+.status-button > .ico {
+  width: 15px;
+  height: 15px;
+  color: var(--primary);
   flex: none;
 }
 .status-button .status-text {
@@ -3160,7 +3158,7 @@ dialog::backdrop {
   padding: 12px 14px;
   margin-bottom: 12px;
   border-radius: var(--radius-md);
-  background: var(--canvas);
+  background: var(--paper);
 }
 .model-strategy span,
 .model-strategy small {
@@ -4178,4 +4176,36 @@ dialog::backdrop {
   background: #ecfdf5;
   color: #059669;
   border-color: #a7f3d0;
+}
+
+
+.engine-card {
+  padding: 14px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+}
+.engine-profile { padding: 14px 16px; border: 1px solid var(--edge); border-radius: var(--radius-md); background: var(--paper); }
+.engine-profile p { margin: 6px 0; }
+.engine-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.engine-card { display: grid; gap: 10px; align-content: start; }
+.engine-card .line { align-items: flex-start; gap: 8px; }
+.engine-card .judge-tag { flex: none; white-space: nowrap; }
+.engine-card button { justify-self: start; margin-top: auto; }
+.engine-stage { min-height: 3.3em; margin: 0; font-size: 12.5px; color: var(--muted); }
+.engine-error { color: var(--signal-rec); }
+.engine-note { margin-bottom: 0; }
+@media (max-width: 900px) {
+  .engine-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .actions .model-status { flex: 0 0 104px; width: 104px; max-width: 104px; padding: 0 9px; }
+  .actions .model-status .status-prefix { display: none; }
+  .actions .model-status .status-text { font-size: 12px; }
+  .actions #project-picker { width: 0; min-width: 72px; }
+  .actions .engine-status { flex: 0 0 38px; width: 38px; padding: 0; justify-content: center; }
+  .actions .engine-status .status-text { display: none; }
+  .engine-list { grid-template-columns: minmax(0, 1fr); }
+  .model-purpose button { padding: 10px; }
+  .model-purpose button small { font-size: 11.5px; }
 }

@@ -396,6 +396,63 @@ def device_profile(force=False):
         return _DEVICE_PROFILE
 
 
+def _dir_size_mb(path: Path) -> float:
+    if not path.is_dir():
+        return 0.0
+    total = 0
+    scanned = 0
+    try:
+        for item in path.rglob("*"):
+            if scanned >= 8000:
+                break
+            try:
+                if not item.is_file():
+                    continue
+                total += item.stat().st_size
+                scanned += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return round(total / (1024 * 1024), 1)
+
+
+def engine_inventory() -> dict:
+    return {
+        "profile": device_profile(),
+        "storage": paths.storage_summary(),
+        "engines": [
+            {
+                "id": "asr",
+                "name": "本机语音识别（Whisper base）",
+                "path": str(paths.media_dir()),
+                "size_mb": _dir_size_mb(paths.media_dir()),
+                "install_url": "/asr/install",
+                "status_url": "/asr/status",
+                **asr_install_status(),
+            },
+            {
+                "id": "vision",
+                "name": "端侧姿态与镜头识别（MediaPipe）",
+                "path": str(paths.vision_dir()),
+                "size_mb": _dir_size_mb(paths.vision_dir()),
+                "install_url": "/vision/install",
+                "status_url": "/vision/status",
+                **vision_install_status(),
+            },
+            {
+                "id": "ocr",
+                "name": "端侧图表文字识别（RapidOCR）",
+                "path": str(paths.ocr_dir()),
+                "size_mb": _dir_size_mb(paths.ocr_dir()),
+                "install_url": "/ocr/install",
+                "status_url": "/ocr/status",
+                **ocr_install_status(),
+            },
+        ],
+    }
+
+
 def has_vision():
     return paths.vision_ready_at(paths.vision_dir())
 
@@ -640,6 +697,7 @@ class Studio:
                     for (part,) in db.execute("SELECT value FROM parts WHERE sid=? ORDER BY seq", (sid,)):
                         out.write(part)
             datafile = Path(tmp) / "findings.json"
+            limits = device_profile()["limits"]
             subprocess.run(
                 [
                     sys.executable,
@@ -648,6 +706,8 @@ class Studio:
                     str(file),
                     str(datafile),
                     str(paths.vision_dir()),
+                    str(limits["vision_interval_ms"]),
+                    "1" if limits["vision_parallel"] else "0",
                 ],
                 cwd=tmp,
                 timeout=240,
