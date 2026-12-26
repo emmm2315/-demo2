@@ -1,4 +1,4 @@
-import { makeBank, excerpts, nextQuestion } from './evidence.mjs'
+import { makeBank, excerpts, nextQuestion, slideDiscrepancy } from './evidence.mjs'
 import { fileBlocks, materialText } from './library.mjs'
 import { challenge } from './audit.mjs'
 
@@ -202,13 +202,14 @@ const different = /不同|不一样|不一致|两种|不相同/
 const goalCheck = /口径|对照|数据集|实验|样本|基线|比较|准确率|提升|可比|测试集/
 const kinds = { project: '材料待补', delivery: '表达待改', resolved: '已解释', uncertain: '待核对' }
 export const statusTitle = (status) => kinds[status] || '待核对'
-export function makeComparison(s, bank) {
+export function makeComparison(s, bank, deck) {
   const spoken = s.segments.filter((c) => c.kind === 'talk' && c.text)
   for (const talk of spoken) {
     const row = talk.text.match(
       /[^。！？\n]{0,36}?(\d+(?:\.\d+)?)\s*[%％][^。！？\n]{0,37}?(\d+(?:\.\d+)?)\s*[%％]/,
     )
-    if (!row || row[1] === row[2]) continue
+    if (!row || Number(row[1]) === Number(row[2])) continue
+    if (/[%％]\s*(?:到|至|[-~～—])\s*\d/.test(row[0]) && !/从|由|升|降/.test(row[0])) continue
     // Do not infer a comparison from separate metrics or a qualified
     // remark that already warns against comparing the two data sets.
     const labels = new Set(
@@ -231,6 +232,10 @@ export function makeComparison(s, bank) {
       follow: '两次测量使用了相同的对象和方法吗？',
       talkId: talk.id,
     }
+  }
+  for (const talk of spoken) {
+    const mismatch = slideDiscrepancy(talk, deck)
+    if (mismatch) return mismatch
   }
   const counts = spoken.flatMap((t) =>
     Array.from(
@@ -279,6 +284,9 @@ export function evaluateAnswer(t, previous = []) {
       '',
       true,
     )
+  if (isData && /(?:尚未|还没|没有|未曾|并未|暂未|未)(?:进行过?|做过?|经过|实际|完成|独立|正式|做)?(?:验证|测试|实测|复测|测过)/.test(words)) {
+    return output('project', '回答中说明数据尚未验证。', '标明预期值，补充可复查的测试记录后再作为实测结果引用。', '', true)
+  }
   if (isData && limitation.test(words)) {
     return output(
       'project',
@@ -653,6 +661,15 @@ export function findings(s, docs) {
     if (!c) return
     result.push({ id, type, title, impact, action, at: c.answerAt ?? c.from, quote: c.text || '', ...extra })
   }
+  for (const part of talk) {
+    const mismatch = slideDiscrepancy(part, docs[0])
+    if (!mismatch) continue
+    const last = all.filter((x) => x.item?.key === mismatch.key && x.item.talkId === part.id).at(-1)
+    if (last?.judgment?.status !== 'resolved') {
+      push(part.id, 'uncertain', '汇报与本页材料的数值不同', mismatch.q, mismatch.hint, { ref: mismatch.ref })
+      break
+    }
+  }
   for (const group of new Set(all.map((x) => x.main))) {
     const chain = all.filter((t) => t.main === group)
     const c = chain.at(-1)
@@ -664,7 +681,7 @@ export function findings(s, docs) {
         c.id,
         judge.status,
         judge.status === 'project'
-          ? '已说明限制，仍需核对实验依据'
+          ? (judge.reason?.includes('尚未验证') ? '数据尚未验证，需补充实测记录' : '已说明限制，仍需核对实验依据')
           : c.skipped
             ? '本题尚未完成'
             : '核对「' + c.item.tag + '」的回答',

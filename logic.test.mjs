@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   parseHistory,
   makeComparison,
+  findings,
   proposeQuestion,
   evaluateAnswer,
   acceptJudge,
@@ -291,4 +292,20 @@ test('stats reports fast, steady and slow segment pace from voice samples', () =
   assert.equal(stats(mixed).fillers.length, 0)
   assert.deepEqual(stats({ ...mixed, partial: true }).paceAlerts, [])
   assert.deepEqual(stats({ ...mixed, settings: { mode: 'text' } }).paceAlerts, [])
+})
+
+test('same-slide discrepancy retains both sources, and an unverified result needs evidence', () => {
+  const deck = { id: 'ppt', name: '实验.pptx', pages: [{ text: '实测准确率为90％。', loc: '幻灯片 1' }] }
+  const talk = { id: 'intro', kind: 'talk', text: '准确率达到99%。', page: 0, from: 0, to: 4000 }
+  const s = { ...acousticState([talk], [], []), settings: { ask: 2, talk: 2 } }
+  const q = makeComparison(s, [], deck)
+  assert.match(q.q, /90％.*99%/)
+  assert.equal(q.ref.file, deck.name)
+  assert.equal(q.other.quote, '准确率达到99%')
+  assert.equal(findings(s, [deck])[0].ref.doc, deck.id)
+  assert.equal(evaluateAnswer(response('99% 是预期结果，我们尚未验证。', 0, q)).status, 'project')
+  for (const text of ['准确率90.0%', '准确率提升了99%', '预计准确率99%', '召回率99%', '准确率90%到99%', '目标准确率为99%', '准确率99%。准确率90%。']) {
+    assert.equal(makeComparison(session([{ ...talk, text }]), [], deck), null, text)
+  }
+  assert.equal(makeComparison(session([{ ...talk, page: 1 }]), [], deck), null)
 })

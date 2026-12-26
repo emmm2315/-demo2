@@ -1662,7 +1662,7 @@ export function preview({
     const segment = parts.at(-1) || current
     for (const part of parts) if (part) part.text = segmentText(s, part.id)
     if (talk) {
-      const added = makeComparison(s, bank)
+      const added = makeComparison(s, bank, deck)
       if (added) bank.unshift(added)
       s.qaAt = stamp()
     } else if (segment) {

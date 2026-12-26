@@ -100,6 +100,50 @@ const plans = /计划|预计|拟将|希望|目标是|预期|力争|有望|尚未
 const metricPattern =
   /(准确率|正确率|精确率|召回率|识别率|误报率|漏报率|成功率|转化率|满意度|耗时|检索时间|响应时间|时延|延迟|成本|效率)([^\d。；，]{0,12})(\d+(?:\.\d+)?)\s*(%|％|毫秒|分钟|秒|元|ms\b)/gi
 
+// Only compare single, stated levels on the slide that was actually displayed.
+// A target, delta, range or baseline is not a second measurement of that level.
+function statedLevels(text) {
+  const levels = new Map()
+  for (const sentence of (text || '').split(/[。！？；;\n]/)) {
+    if (plans.test(sentence) || /目标|基线|原先|之前|对照组|不超过|至少|至多|超过|约|估计|未验证|不能比较|不同/.test(sentence)) continue
+    for (const match of sentence.matchAll(metricPattern)) {
+      const [, name, link, value, unit] = match
+      if (!/^\s*(?:为|是|达到|达到了|达|实测为|实测|等于|[:：=])?\s*$/.test(link)) continue
+      if (/^\s*(?:到|至|[-~～—]|以上|以下|左右)/.test(sentence.slice(match.index + match[0].length))) continue
+      const key = name + '|' + unit.replace('％', '%').toLowerCase()
+      if (!levels.has(key)) levels.set(key, new Map())
+      levels.get(key).set(Number(value), {
+        name, label: value + unit,
+        quote: sentence.slice(Math.max(0, match.index - 50), match.index + match[0].length + 50).trim(),
+      })
+    }
+  }
+  return levels
+}
+
+export function slideDiscrepancy(talk, deck) {
+  const page = deck?.pages?.[talk.page]
+  if (!page?.text || !talk.text) return null
+  const spoken = statedLevels(talk.text)
+  for (const [key, material] of statedLevels(page.text)) {
+    const stated = spoken.get(key)
+    if (material.size !== 1 || stated?.size !== 1 || material.has(stated.keys().next().value)) continue
+    const a = material.values().next().value
+    const b = stated.values().next().value
+    const loc = page.loc || `第 ${talk.page + 1} 页`
+    return {
+      id: 'live', kind: 'comparability', origin: '现场提问',
+      key: 'slide-' + talk.page + '-' + key, tag: '汇报与材料核对', talkId: talk.id,
+      q: `${loc}的${a.name}写的是 ${a.label}，刚才汇报中提到 ${b.label}，请核对这两个数值的来源和测试条件？`,
+      ref: { doc: deck.id, file: deck.name, loc, quote: a.quote },
+      other: { file: '本场汇报', loc: `第 ${talk.page + 1} 页`, quote: b.quote },
+      hint: '先核对转写和材料版本，再说明样本、测试条件及采用的数值。',
+      follow: '最终采用哪一次测量，依据是什么？',
+    }
+  }
+  return null
+}
+
 // Match only metrics with an unambiguous value in BOTH decks. Planned targets,
 // unlike units and changes in different directions must not be conflated.
 export function revisionQuestion(before, after, version) {
