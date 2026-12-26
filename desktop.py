@@ -23,6 +23,7 @@ import booth
 import server
 
 
+DESKTOP_PORT = 18765
 MUTEX_NAME = r"Local\DalStudioDesktopInstance"
 
 
@@ -55,14 +56,25 @@ def enable_dpi_awareness():
             pass
 
 
-def choose_port(preferred=18765, host="127.0.0.1"):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        try:
-            sock.bind((host, preferred))
-            return preferred
-        except OSError:
-            sock.bind((host, 0))
-            return sock.getsockname()[1]
+def fallback_port():
+    try:
+        port = int((paths.data_home() / "desktop-fallback-port.txt").read_text("ascii"))
+        return port if 1024 <= port <= 65535 and port not in (DESKTOP_PORT, 18766) else None
+    except (ValueError, OSError):
+        return None
+
+
+def choose_port(preferred=DESKTOP_PORT, host="127.0.0.1"):
+    for candidate in (preferred, fallback_port(), 0):
+        if candidate is None:
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind((host, candidate))
+                return sock.getsockname()[1]
+            except OSError:
+                if not candidate:
+                    raise
 
 
 class SingleInstance:
@@ -128,8 +140,7 @@ class SingleInstance:
             except FileNotFoundError:
                 pass
         if self.handle and self._kernel32:
-            if self.is_primary:
-                self._kernel32.ReleaseMutex(self.handle)
+            self._kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
             self._kernel32.CloseHandle(self.handle)
             self.handle = None
 
@@ -208,6 +219,16 @@ def start_backend(host="127.0.0.1", port=None):
     selected = choose_port(host=host) if port is None else port
     httpd = server.ThreadingHTTPServer((host, selected), server.Handler)
     actual_port = httpd.server_address[1]
+    if port is None and actual_port != DESKTOP_PORT:
+        # WebView2's IndexedDB is per origin. Reuse the first alternate project
+        # library on later conflicts instead of creating a new one every launch.
+        if fallback_port() is None:
+            try:
+                paths.data_home().mkdir(parents=True, exist_ok=True)
+                (paths.data_home() / "desktop-fallback-port.txt").write_text(str(actual_port), encoding="ascii")
+            except OSError:
+                pass
+        httpd.desktop_origin = {"normal": DESKTOP_PORT, "current": actual_port}
     thread = threading.Thread(
         target=httpd.serve_forever,
         name="dalian-desktop-backend",
@@ -268,6 +289,20 @@ def _check(port):
             raise RuntimeError(f"capabilities returned HTTP {response.status}")
     if not isinstance(payload, dict) or "storage" not in payload or "profile" not in payload:
         raise RuntimeError("capabilities response is missing storage or profile")
+    if payload.get("version") != paths.APP_VERSION or payload.get("build") != server.SERVER_BUILD:
+        raise RuntimeError("前后端版本不匹配。")
+    for asset in (*server.STATIC_ASSETS, "research/research.mjs", "research/research.css", "remote"):
+        route = "" if asset == "index.html" else asset
+        with opener.open(f"http://127.0.0.1:{port}/{route}", timeout=5) as response:
+            if response.status != 200 or not response.read(1):
+                raise RuntimeError(f"缺少应用资源 {asset}")
+    if (paths.APP_ROOT.parent / "DaLian.exe").is_file():
+        import pip
+        import pystray
+        from webview.platforms import edgechromium
+
+        if not (paths.APP_ROOT.parent / "start-mobile.bat").is_file():
+            raise RuntimeError("缺少手机端启动脚本。")
 
 
 def _main(argv=None):
@@ -278,13 +313,12 @@ def _main(argv=None):
     args = parser.parse_args(argv)
 
     if args.check:
-        httpd, thread, _, _ = start_backend(port=args.port)
+        httpd, thread, _, _ = start_backend(port=args.port or 0)
         result = 0
         try:
             _check(httpd.server_address[1])
         except Exception as exc:  # noqa: BLE001 - report packaged startup failures cleanly
-            print(f"桌面自检失败：{exc}", file=sys.stderr)
-            result = 1
+            raise RuntimeError(f"桌面自检失败：{exc}") from exc
         finally:
             stop_backend(httpd)
             thread.join(timeout=5)
@@ -310,12 +344,15 @@ def _main(argv=None):
 
         import webview
 
+        # WebView2 otherwise cancels Blob downloads (logs, reports and recordings).
+        webview.settings["ALLOW_DOWNLOADS"] = True
         window = webview.create_window(
-            "答练 · 本地答辩陪练工作台",
+            f"答练 {paths.APP_VERSION} · 本地答辩陪练工作台",
             url,
             width=1360,
             height=860,
             min_size=(1024, 680),
+            text_select=True,
         )
 
         def wake_window():

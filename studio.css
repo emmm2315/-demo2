@@ -706,6 +706,18 @@ body.parsing #site {
 }
 
 /* Page shells & cards */
+main[data-port-notice]::before {
+  content: attr(data-port-notice);
+  display: block;
+  padding: 10px 14px;
+  margin-bottom: 18px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--signal-amber);
+  background: var(--signal-amber-bg);
+  border: 1px solid var(--signal-amber-edge);
+  border-radius: var(--radius-md);
+}
 main {
   width: min(1120px, calc(100% - 64px));
   margin: 0 auto;

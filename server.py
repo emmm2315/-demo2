@@ -29,11 +29,22 @@ from http.server import ThreadingHTTPServer as BaseServer
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-ROOT = Path(__file__).resolve().parent
-SERVER_BUILD = hashlib.sha256(
-    b"".join((ROOT / name).read_bytes() for name in ("server.py", "booth.py", "speech.py", "providers.py"))
-).hexdigest()[:16]
 import paths
+
+ROOT = paths.APP_ROOT
+STATIC_ASSETS = paths.STATIC_ASSETS
+
+
+def build_id():
+    """Only reuse servers with matching runtime code, UI, and package metadata."""
+    digest = hashlib.sha256()
+    for name in paths.RUNTIME_FILES:
+        digest.update(name.encode())
+        digest.update((ROOT / name).read_bytes())
+    return digest.hexdigest()[:16]
+
+
+SERVER_BUILD = build_id()
 
 sys.path.insert(0, str(paths.deps_dir()))
 from pypdf import PdfReader
@@ -784,6 +795,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(
                 {
                     "build": SERVER_BUILD,
+                    "version": paths.APP_VERSION,
+                    "desktop_origin": getattr(self.server, "desktop_origin", None),
                     "asr": asr_ready(),
                     "vision": booth.has_vision(),
                     "ocr": booth.has_ocr(),
@@ -802,27 +815,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(booth.ocr_install_status())
         if self.path == "/lan-info":
             return self.reply(lan_info(self))
-        if self.path not in (
-            "/",
-            "/app.js",
-            "/library.mjs",
-            "/capture.mjs",
-            "/logic.mjs",
-            "/coaching.mjs",
-            "/live.mjs",
-            "/review.mjs",
-            "/ui.mjs",
-            "/pcm.js",
-            "/studio.css",
-            "/evidence.mjs",
-            "/audit.mjs",
-            "/audit-ui.mjs",
-            "/watch.mjs",
-            "/watch-ui.mjs",
-            "/style.css",
-        ):
+        asset = self.path[1:] or "index.html"
+        if asset not in STATIC_ASSETS:
             return self.send_error(404)
-        path = ROOT / (self.path[1:] or "index.html")
+        path = ROOT / asset
         self.send_response(200)
         self.send_header(
             "Content-Type",

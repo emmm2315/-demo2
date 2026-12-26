@@ -177,6 +177,10 @@ async function init() {
       .then((caps) => {
         if (!caps || inSession()) return
         capabilities = caps
+        if (caps.desktop_origin) {
+          const { normal, current } = caps.desktop_origin
+          main.dataset.portNotice = `常用端口 ${normal} 被占用，当前使用端口 ${current} 的独立项目库。原项目仍保留。请关闭占用程序并从托盘彻底退出答练后重新启动。`
+        }
         if (loaded && project && tab === 'home') home()
       })
       .catch(() => {})
@@ -1525,7 +1529,7 @@ Object.assign(actions, {
   reload: () => location.reload(),
   help: () =>
     modal(
-      '第一次使用答练',
+      '第一次使用答练' + (capabilities.version ? ' · v' + capabilities.version : ''),
       `<p><b>1. 导入材料</b>：上传 PPTX、PDF、DOCX，或直接粘贴项目文字。创建后可选本地规则评委、本机 Codex 或兼容 API。</p><p><b>2. 语音陪练</b>：在设备检查页打开“本机语音转文字”（未安装可一键安装）。开始后直接开口汇报和回答，每说完一句会自动识别并显示文字；也可随时点“补充文字”。</p><p><b>3. 流程与中断</b>：汇报结束后点“结束汇报，进入问答”。如果摄像头画面意外中断，麦克风录音和语音问答会继续；结束答辩后可在复盘里校对文字并重答。</p><p><b>4. 手机练习</b>：点右上角手机图标查看二维码与 HTTPS 局域网启动方法。项目库按浏览器隔离，请在手机页面直接导入材料。手机和电脑都请保持浏览器有存储空间并佩戴耳机。</p>`,
     ),
   nav: (which) => {

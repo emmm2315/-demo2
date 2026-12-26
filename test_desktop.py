@@ -42,6 +42,28 @@ class DesktopCase(unittest.TestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.bind(("127.0.0.1", selected))
 
+    def test_portable_output_protects_existing_release_and_requires_bootstrap_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build_desktop, "CACHE_DIR", Path(tmp)):
+            root = Path(tmp)
+            (root / "old.zip").write_bytes(b"previous")
+            with self.assertRaises(FileExistsError):
+                build_desktop.build(root, skip_embed_download=True)
+            self.assertEqual((root / "old.zip").read_bytes(), b"previous")
+            (root / "python-3.13.5-embed-amd64.zip").touch()
+            with self.assertRaisesRegex(FileNotFoundError, "get-pip"):
+                build_desktop.build(root / "new", skip_embed_download=True)
+
+    def test_reuses_fallback_library_on_repeated_port_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"DAL_HOME": tmp}):
+            with socket.socket() as occupied:
+                occupied.bind(("127.0.0.1", 0))
+                occupied.listen(1)
+                preferred = occupied.getsockname()[1]
+                alternate = desktop.choose_port(preferred)
+                (Path(tmp) / "desktop-fallback-port.txt").write_text(str(alternate), encoding="ascii")
+                self.assertEqual(desktop.choose_port(preferred), alternate)
+            self.assertEqual(desktop.choose_port(preferred), preferred)
+
     def test_desktop_check_mode_starts_and_stops_cleanly(self):
         started = {}
         real_start = desktop.start_backend
@@ -52,7 +74,7 @@ class DesktopCase(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             with patch.dict("os.environ", {"DAL_HOME": temp}):
-                with patch.object(desktop, "start_backend", side_effect=record_start):
+                with patch.object(desktop, "start_backend", side_effect=record_start), patch.object(sys, "stderr", None):
                     result = desktop.main(["--check"])
         self.assertEqual(result, 0)
         httpd, thread, _, _ = started["backend"]
@@ -146,11 +168,14 @@ class DesktopCase(unittest.TestCase):
         files = build_desktop._collect_app_files(paths.APP_ROOT)
         relative = {str(path.relative_to(paths.APP_ROOT)).replace("\\", "/") for path in files}
         self.assertTrue(
-            {"desktop.py", "server.py", "paths.py", "index.html", "research/service.py"}
+            {"desktop.py", "server.py", "paths.py", "index.html", "package.json", "coaching.mjs", "remote.html", "research/service.py"}
             <= relative
         )
         self.assertNotIn("test_studio.py", relative)
         self.assertNotIn("smoke.py", relative)
+        self.assertNotIn("benchmark.py", relative)
+        self.assertEqual(relative, set(paths.RUNTIME_FILES))
+        self.assertFalse(any(part.endswith("_e2e.py") or part.endswith(".test.mjs") for part in relative))
         self.assertFalse(any(part.startswith(".media/") for part in relative))
         self.assertFalse(any("__pycache__" in part for part in relative))
 

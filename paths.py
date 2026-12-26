@@ -1,11 +1,30 @@
 """Resolve read-only application resources and writable per-user data."""
 
+import json
 import os
 import sys
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent
+APP_VERSION = json.loads((APP_ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+
+
+# Build and companion discovery use the same list. Keep local tests, logs,
+# benchmarks and development scripts out of distributed packages.
+STATIC_ASSETS = (
+    "index.html", "app.js", "library.mjs", "capture.mjs", "logic.mjs", "coaching.mjs",
+    "live.mjs", "review.mjs", "ui.mjs", "pcm.js", "studio.css", "evidence.mjs",
+    "audit.mjs", "audit-ui.mjs", "watch.mjs", "watch-ui.mjs", "style.css",
+)
+RUNTIME_FILES = STATIC_ASSETS + (
+    "package.json", "remote.html", "requirements.txt", "requirements-media.txt", "requirements-desktop.txt",
+    "desktop.py", "paths.py", "booth.py", "server.py", "providers.py", "ocr.py", "slides.py",
+    "prepare_media.py", "prepare_ocr.py", "prepare_vision.py", "speech.py", "screening.py",
+    "research/__init__.py", "research/engine.py", "research/media.py", "research/player.py",
+    "research/provider.py", "research/research.css", "research/research.mjs", "research/service.py",
+    "research/sources.py", "research/transcribe.py",
+)
 
 
 def deps_dir() -> Path:
