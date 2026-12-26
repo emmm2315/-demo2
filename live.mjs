@@ -1049,6 +1049,8 @@ export function preview({
           speaker: currentSpeakerName,
           speakers: speakerNames,
           phase,
+          turn_id: target?.mode === 'chapter' ? '' : current?.id || '',
+          question: ['asking', 'answer'].includes(phase) ? current?.q || '' : '',
           remaining_sec: Math.sign(left) * Math.ceil(Math.abs(left) / 1000),
           demo_active: Boolean(s?.demos?.at(-1) && !s.demos.at(-1).to),
         },
@@ -1098,7 +1100,10 @@ export function preview({
               }
             }
           }
-          if (type === 'end_talk' && phase === 'talk') await endTurn(false)
+          if (command.value === current?.id && !$('panel')?.open) {
+            if (type === 'end_talk' && phase === 'talk' && target?.mode !== 'chapter') await endTurn(false)
+            if (type === 'reply' && phase === 'answer') await endTurn(false)
+          }
         }
         if (token === remoteToken) await pushRemoteState(token)
       } catch {

@@ -37,6 +37,8 @@
     .navigation button { min-height: 76px; font-size: 20px; }
     .navigation .next { color: #fff; background: #3563d9; }
     #demo { width: 100%; margin-top: 12px; min-height: 62px; color: #174d38; background: #dcf5e8; font-size: 17px; }
+    #advance { width: 100%; margin-top: 12px; min-height: 62px; background: #1d3477; color: white; font-size: 19px; }
+    #outline.question { list-style: none; padding: 0; font-size: 22px; line-height: 1.5; font-weight: 600; }
     #demo.active { color: #8a3216; background: #fff0df; }
     #message { min-height: 22px; margin: 14px 4px 0; color: #b42318; text-align: center; font-size: 14px; }
     @media (prefers-reduced-motion: reduce) { button:active { transform: none; } }
@@ -52,7 +54,7 @@
     <p id="page">第 - / - 页</p>
   </section>
   <section class="card">
-    <h2>当前页讲解提纲</h2>
+    <h2 id="outline-title">当前页讲解提纲</h2>
     <ul id="outline" class="empty"><li>主屏同步后，在这里查看提词内容</li></ul>
   </section>
   <section class="card" id="speaker-card" hidden>
@@ -64,6 +66,7 @@
     <button id="next" class="next" type="button" disabled>下一页</button>
   </div>
   <button id="demo" type="button" disabled>标记演示开始</button>
+  <button id="advance" type="button" disabled>进入问答</button>
   <p id="message" role="alert"></p>
 </main>
 <script>
@@ -72,12 +75,13 @@
   let pollTimer;
   let polling = false;
   let demoActive = false;
+  let turnId = "", turnAction = "";
 
   function showError(text) {
     byId("message").textContent = text;
     byId("connection").textContent = "连接不可用";
     byId("connection").className = "error";
-    ["prev", "next", "demo"].forEach(id => { byId(id).disabled = true; });
+    ["prev", "next", "demo", "advance"].forEach(id => { byId(id).disabled = true; });
     byId("speakers").querySelectorAll("button").forEach(button => { button.disabled = true; });
   }
 
@@ -139,7 +143,7 @@
   function render(state) {
     const page = Number(state.page) || 0;
     const total = Number(state.total) || 0;
-    const phases = { talk: "项目汇报", answer: "回答评委", asking: "评委提问", preparing: "正在整理", interrupted: "录制中断", error: "等待重试", preview: "演示准备", "ready-to-end": "准备结束" };
+    const phases = { talk: "项目汇报", answer: "回答评委", asking: "评委提问", preparing: "请稍候", interrupted: "录制中断", error: "等待重试", preview: "演示准备", "ready-to-end": "准备结束" };
     byId("title").textContent = state.title || "未命名项目";
     byId("phase").textContent = phases[state.phase] || state.phase || "演示准备";
     byId("remaining").textContent = timeText(state.remaining_sec);
@@ -148,10 +152,16 @@
     byId("prev").disabled = !canNavigate || page <= 1;
     byId("next").disabled = !canNavigate || !page || page >= total;
     byId("demo").disabled = state.phase !== "talk" || !page || !total;
-    const items = outlineItems(state.outline, page);
+    turnId = state.turn_id || "";
+    turnAction = state.phase === "talk" ? "end_talk" : state.phase === "answer" ? "reply" : "";
+    byId("advance").disabled = !turnId || !turnAction;
+    byId("advance").hidden = !turnId || !turnAction;
+    byId("advance").textContent = turnAction === "reply" ? "回答完毕" : "进入问答";
+    byId("outline-title").textContent = state.question ? "评委提问" : "当前页讲解提纲";
+    const items = state.question ? [state.question] : outlineItems(state.outline, page);
     const outline = byId("outline");
     outline.replaceChildren();
-    outline.className = items.length ? "" : "empty";
+    outline.className = state.question ? "question" : items.length ? "" : "empty";
     (items.length ? items : ["本页暂无提纲"]).forEach(text => {
       const item = document.createElement("li");
       item.textContent = text;
@@ -196,6 +206,7 @@
         expirePairing();
         return;
       }
+      if (response.status === 409) return poll();
       if (!response.ok) throw new Error("network");
       showConnected();
     } catch (_) {
@@ -203,6 +214,11 @@
     }
   }
 
+  byId("advance").addEventListener("click", () => {
+    if (!turnId || !turnAction) return;
+    byId("advance").disabled = true;
+    sendCommand(turnAction, turnId);
+  });
   byId("prev").addEventListener("click", () => sendCommand("prev"));
   byId("next").addEventListener("click", () => sendCommand("next"));
   byId("demo").addEventListener("click", () => sendCommand("demo_toggle", demoActive ? "end" : "start"));

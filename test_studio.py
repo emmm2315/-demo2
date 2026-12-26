@@ -1124,6 +1124,16 @@ class EngineRemoteBenchmarkTests(unittest.TestCase):
         )
         self.assertEqual(status, 403)
 
+    def test_remote_advance_requires_current_stage_and_turn_id(self):
+        with patch.object(server, "lan_info", return_value={"url": self.origin + "/", "lan": False}):
+            _, data = self.request("POST", "/remote/session", {})
+        token = data["token"]
+        self.request("POST", "/remote/state", {"token": token, "state": {"phase": "answer", "turn_id": "b"}})
+        for action, value, code in [("reply", "a", 409), ("end_talk", "b", 409), ("reply", "b", 200)]:
+            self.assertEqual(self.request("POST", "/remote/cmd", {"token": token, "action": action, "value": value})[0], code)
+        _, data = self.request("GET", "/remote/poll?token=" + token)
+        self.assertEqual(len(data["commands"]), 1)
+
     def test_remote_expiry_and_close(self):
         with patch.object(server, "lan_info", return_value={"url": self.origin + "/", "lan": False}):
             _, first = self.request("POST", "/remote/session", {})

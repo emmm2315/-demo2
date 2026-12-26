@@ -481,14 +481,17 @@ def remote_run(browser, base):
             mobile.set_viewport_size({"width": width, "height": 812})
             assert mobile.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
         desktop.fill("#manual-answer", "我们的准确率是99%。")
-        desktop.click("#end-talk")
+        assert mobile.inner_text("#advance") == "进入问答"
+        mobile.click("#advance")
         desktop.wait_for_selector("#question")
         question = desktop.inner_text("#question")
         assert "96%" in question and "99%" in question, question
         mobile.wait_for_function("document.querySelector('#phase').textContent === '回答评委'")
         assert mobile.locator("#demo").is_disabled()
         desktop.fill("#manual-answer", "99% 是预期结果，我们尚未验证。")
-        desktop.click("#reply")
+        assert mobile.inner_text("#outline") == question
+        assert mobile.inner_text("#advance") == "回答完毕"
+        mobile.click("#advance")
         desktop.wait_for_function("q => document.querySelector('#question') && document.querySelector('#question').innerText !== q", arg=question)
         desktop.click("#end-defense")
         desktop.click("#modal-submit")

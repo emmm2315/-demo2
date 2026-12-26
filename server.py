@@ -643,6 +643,8 @@ REMOTE_STATE_FIELDS = {
     "phase",
     "remaining_sec",
     "demo_active",
+    "turn_id",
+    "question",
 }
 
 
@@ -904,8 +906,13 @@ class Handler(BaseHTTPRequestHandler):
                         session["updated"] = time.monotonic()
                         return self.reply({"ok": True})
                     action = payload.get("action")
-                    if action not in ("prev", "next", "speaker", "demo_toggle", "end_talk"):
+                    if action not in ("prev", "next", "speaker", "demo_toggle", "end_talk", "reply"):
                         return self.reply({"error": "遥控指令无效"}, 400)
+                    if action in ("end_talk", "reply"):
+                        required = "talk" if action == "end_talk" else "answer"
+                        state = session["state"]
+                        if state.get("phase") != required or not state.get("turn_id") or payload.get("value") != state["turn_id"]:
+                            return self.reply({"error": "该轮发言已经结束。"}, 409)
                     next_seq = session["seq"] + 1
                     command = {
                         "seq": next_seq,
