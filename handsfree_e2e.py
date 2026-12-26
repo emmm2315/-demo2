@@ -112,6 +112,8 @@ def test_flow(browser, base):
             t.click('[data-op=entry][data-key=text]')
             t.fill("#source", "课堂提问助手能够分类课堂提问，每周在课堂检验项目效果。")
             t.click("#create")
+            t.locator('[data-op=model]').first.click()
+            t.click(".model-options > summary")
             t.check('[name=mode][value="saved:custom"]')
             t.select_option("#analyst-mode", "local")
             t.click("#modal-submit")

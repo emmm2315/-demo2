@@ -220,8 +220,8 @@ def run(browser, base, clips):
         t.locator("[data-op=new-file]").first.click()
     chooser.value.set_files([fixture("docx"), fixture("pptx")])
     t.click("#create")
-    t.click("#modal-submit")
-    t.wait_for_selector("#panel", state="hidden")
+    t.wait_for_selector("#direct")
+    assert not t.is_visible("#panel")
     # Stale preferences from a previous text-only / ASR-off session must not trap voice Q&A off.
     t.evaluate(
         """async()=>{ const {list,put}=await import('./library.mjs'); const [p]=await list('projects'); p.preferences={mode:'text',asr:false}; await put('projects',p); }"""
@@ -237,6 +237,7 @@ def run(browser, base, clips):
     t.click("#test-device")
     t.wait_for_function("document.querySelector('#device-info')?.textContent.includes('就绪')")
     assert t.is_checked("#transcribe") and not t.is_disabled("#transcribe")
+    t.click("#more-settings > summary")
     t.uncheck("#read-q")
     assert t.is_disabled("#begin-take")
     t.check("#consent")

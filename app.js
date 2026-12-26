@@ -70,6 +70,7 @@ let project = null,
   entryMode = 'file'
 let chosen = '',
   settingsConnection = null,
+  localStart = false,
   modelConfig = { saved: [], presets: [], active: {} },
   capabilities = { asr: false, vision: false },
   updating = false
@@ -90,7 +91,7 @@ function analystModel(c) {
   return c?.kind === 'manual' ? temporaryAnalystModel : localStorage.getItem(analystModelKey(c)) || ''
 }
 function analystConnection(judge = settingsConnection) {
-  const mode = localStorage.getItem(analystKey) || 'follow'
+  const mode = localStart ? 'follow' : localStorage.getItem(analystKey) || 'follow'
   if (mode === 'follow') return judge
   if (mode === 'same') {
     const name = analystModel(judge)
@@ -324,15 +325,15 @@ function newProject() {
     $('create-hint').textContent =
       entryMode === 'file'
         ? pendingFiles.length
-          ? `已选择 ${pendingFiles.length} 份材料，将在本机解析；创建后再选择是否接入模型。`
-          : '选择至少一份材料后即可创建。文件先在本机解析。'
+          ? `已选择 ${pendingFiles.length} 份材料，将在本机解析；完成后即可查看材料线索并开始演练。`
+          : '选择至少一份材料后即可创建。本机解析完成后即可查看材料线索。'
         : entryMode === 'quick'
           ? size < minimum
             ? `再输入 ${minimum - size} 字即可开始轻演练，也可直接使用示例。`
             : `已输入 ${size} 字，开始后将直接进入演练设备检查。`
           : size < minimum
             ? `再输入 ${minimum - size} 字即可创建。建议包含项目目标、方案和验证结果。`
-            : `已输入 ${size} 字，将在本机解析；创建后再选择是否接入模型。`
+            : `已输入 ${size} 字，将在本机解析；完成后即可查看材料线索并开始演练。`
   }
   state()
   if ($('source'))
@@ -428,18 +429,22 @@ async function importFiles(files, create = null, quick = false) {
     pendingFiles = []
     draft = ''
     quickTimes = { talk: 2, ask: 2 }
+    if (create) {
+      // 新项目先用本地评委与复盘，不覆盖已保存的服务配置。
+      settingsConnection = null
+      localStart = true
+    }
     go('home')
-    if (failed.length) brokenPrompt(!!create)
+    if (failed.length) brokenPrompt()
     else if (create && quick) await toBooth()
-    else if (create) modelModal()
-    else toast(`当前版本 V${current().number}。旧版记录仍可回看。`)
+    else if (!create) toast(`当前版本 V${current().number}。旧版记录仍可回看。`)
   } finally {
     updating = false
     document.body.classList.remove('parsing')
     busy?.removeAttribute('aria-busy')
   }
 }
-function brokenPrompt(first = false) {
+function brokenPrompt() {
   modal(
     '有材料未能读取',
     `<p>${esc(project.broken)}</p><p>可继续使用以下已读取材料，也可以取消后重新上传。</p><label>本场使用<select name="id">${docs.map((d) => opt(d.id, d.name, current().deck)).join('')}</select></label>`,
@@ -450,7 +455,6 @@ function brokenPrompt(first = false) {
         await save()
         render()
       }
-      if (first === true) modelModal()
     },
     '确认使用',
   )
@@ -529,32 +533,36 @@ async function modelModal(after, purpose = 'training') {
             : 'manual'
     : settingsConnection?.kind === 'saved'
       ? 'saved:' + settingsConnection.provider
-      : settingsConnection?.kind || (active === 'codex' ? 'codex' : savedProvider(active) ? 'saved:' + active : active === 'environment' ? 'configured' : 'local')
+      : settingsConnection?.kind || 'local'
   if (!choices.some(([key]) => key === defaultMode)) defaultMode = research ? 'manual' : 'local'
-  const analystMode = localStorage.getItem(analystKey) || 'follow'
+  const analystMode = localStart ? 'follow' : localStorage.getItem(analystKey) || 'follow'
   const analystChoices = [['follow', '沿用现场评委'], ['same', '同一 API，另选复盘模型'], ...choices.filter(([key]) => key !== 'manual')]
   if (!analystChoices.some(([key]) => key === analystMode)) analystChoices.push([analystMode, '原服务不可用，暂用本地复盘'])
   const activeRow = savedProvider(active)
-  const currentLabel = active === 'codex' ? '本机 Codex' : activeRow ? activeRow.name + ' · ' + activeRow.model : active === 'environment' ? '启动环境配置' : !research && (!active || active === 'local') ? '本地规则' : '尚未指定'
+  const currentLabel = !research ? connectionName() : active === 'codex' ? '本机 Codex' : activeRow ? activeRow.name + ' · ' + activeRow.model : active === 'environment' ? '启动环境配置' : '尚未指定'
   modal(
     '模型与云服务',
     `<div class="model-purpose" role="group" aria-label="配置用途">
       <button type="button" data-purpose="training" class="${research ? '' : 'selected'}" aria-pressed="${!research}">答辩评委<small>现场提问与会后分析</small></button>
       <button type="button" data-purpose="research" class="${research ? 'selected' : ''}" aria-pressed="${research}">研究与 Watch<small>云端理解目标、检索与观察</small></button>
     </div>
-    <div class="model-strategy"><span>${research ? '当前研究服务' : '现场评委'}</span><b>${esc(currentLabel)}</b><small>${research ? 'Watch 是后台任务，需使用 Codex 或已保存的 API；公开检索由本机服务执行。' : '免按键模式会在发言停顿后判断是否说完，确认时一并准备下一问。持续发言可能触发多次判断，连续两次调用失败后由本机接管。'}</small></div>
+    <div class="model-strategy"><span>${research ? '当前研究服务' : '现场评委'}</span><b>${esc(currentLabel)}</b><small>${research ? 'Watch 是后台任务，需使用 Codex 或已保存的 API；公开检索由本机服务执行。' : '本地规则可直接练习。需要更灵活的追问时，可选择其他服务。'}</small></div>
+    <details class="model-options" ${research || defaultMode !== 'local' ? 'open' : ''}><summary>切换${research ? '研究服务' : '评委与设置会后分析'}</summary>
     <div class="provider-list">${choices.map(([key, label, note]) => `<label class="provider"><input type="radio" name="mode" value="${key}" ${defaultMode === key ? 'checked' : ''}><span><b>${esc(label)}</b><small>${esc(note)}</small></span></label>`).join('')}</div>
     ${research ? '' : `<label class="analyst-choice">会后分析师<select id="analyst-mode" name="analyst">${analystChoices.map(([key, label]) => opt(key, label, analystMode)).join('')}</select><small>仅在确认结束后复核，可选另一个已保存的模型。选择本地规则可关闭云端复盘。</small></label>
     <label id="analyst-override" hidden>复盘模型名称<input name="analystModel" maxlength="120" placeholder="使用现场 API 的同一地址和密钥"><small>请填写该账号支持的完整模型名。仅会后复盘使用此模型。</small></label>`}
     <details class="api-manager" ${defaultMode === 'manual' ? 'open' : ''}><summary>API 接入、测试与密钥管理</summary>
       <div class="api-grid">
         <label>服务商<select name="preset" id="provider-preset">${config.presets.map((row) => opt(row.id, row.name, 'moonshot')).join('')}</select></label>
+        <label>API Key<input name="key" id="provider-key" type="password" autocomplete="off" placeholder="只发往本机 Python 服务"></label>
+      </div>
+      <details id="provider-advanced"><summary>自定义高级设置</summary>
         <label>模型名称<input name="model" id="provider-model" list="provider-models" placeholder="选择服务商后自动填写"><datalist id="provider-models"></datalist></label>
         <label class="api-url">完整接口地址<input name="url" id="provider-url" type="url" placeholder="https://…/v1/chat/completions"></label>
-        <label class="api-url">API Key<input name="key" id="provider-key" type="password" autocomplete="off" placeholder="只发往本机 Python 服务"></label>
-      </div>
+      </details>
       <div class="provider-actions"><button type="button" class="soft" id="test-provider">测试连接</button><button type="button" class="link danger-link" id="delete-provider" hidden>删除已保存配置</button><small id="provider-test" role="status">测试只发送“连接正常”，不会发送项目材料。</small></div>
       ${research ? '<small>研究与 Watch 在后台运行，API 配置会保存到本机用户目录；不会写入项目或浏览器数据库。</small>' : '<label class="tick remember-key"><input type="checkbox" id="remember-key" checked><span>保存到这台电脑<small>保存后也可用于 Watch；取消则密钥仅在当前页面使用</small></span></label>'}
+    </details>
     </details>
     <div class="model-privacy">${research ? '启动研究后才会发送目标、材料摘录和公开证据。Watch 复查默认不调用模型，只有勾选“变化筛选”才追加调用。' : '外部评委接收材料摘录、逐轮问答与决策日志。免按键模式下，停顿时也会发送当前转写用于判断。外部分析师在结束后接收转写、引文与统计。整改复测还会发送上次对应回答和本次选定的证据。不会发送音视频。'}密钥只保存于本机用户目录，配置文件不进入仓库，也不会在接口响应中返回。</div>`,
     async (a) => {
@@ -591,6 +599,7 @@ async function modelModal(after, purpose = 'training') {
           if (settingsConnection.kind === 'manual') temporaryAnalystModel = a.analystModel.trim()
           else localStorage.setItem(analystModelKey(settingsConnection), a.analystModel.trim())
         }
+        localStart = false
         localStorage.setItem(analystKey, a.analyst || 'follow')
       }
       header()
@@ -625,6 +634,7 @@ async function modelModal(after, purpose = 'training') {
     const old = config.saved.find((row) => row.id === preset.value)
     $('provider-url').value = old?.url || meta.url || ''
     $('provider-model').value = old?.model || meta.model || ''
+    $('provider-advanced').open = !$('provider-url').value || !$('provider-model').value
     $('provider-key').value = ''
     $('provider-key').placeholder = old ? '原地址可留空，修改地址需重新填写' : '输入对应平台的 API Key'
     $('provider-models').innerHTML = (meta.models || []).map((name) => `<option value="${esc(name)}"></option>`).join('')
@@ -769,6 +779,20 @@ async function startRetest(key) {
   select.onchange()
 }
 
+function quickCheck() {
+  const items = bank()
+  const index = items.findIndex((q) => !q.stale && q.ref?.quote && ['compare', 'metric', 'revision'].includes(q.kind))
+  const first = index >= 0 ? index : items.findIndex((q) => !q.stale && q.ref?.quote)
+  const missing = projectSummary(docs).filter((field) => !field.ref).slice(0, 3)
+  return `<article class="quick-check line between wrap">
+    <div><h2>快速体检</h2>
+      ${missing.length ? `<p>暂未识别到${missing.map((field) => field.label).join('、')}的依据，建议核对或补充原文。</p>` : ''}
+      ${first >= 0 ? `<b>试答首问 · ${esc(items[first].q)}</b>` : '<p>补充可复制的方案描述或测试数据，即可生成针对材料的首问。</p>'}
+    </div>
+    ${first >= 0 ? btn('practice-item', '练这道题', 'soft', first) : btn('nav', '补充材料', 'soft', 'files')}
+  </article>`
+}
+
 function home() {
   const deck = docs[0],
     v = current(),
@@ -787,6 +811,7 @@ function home() {
  <p>主讲材料 V${v.number} · ${deck.pages.length} ${deck.brief ? '页答辩节选' : deck.render === 'text' ? '段' : '页'} · 已完成 ${completed} 场练习</p></div>
  <div class="line home-actions">${btn('nav', icon('files') + '管理材料', 'soft', 'files')}</div></div>
  ${materialNotes()}
+ ${quickCheck()}
  <section class="practice-launch" aria-labelledby="launch-title">
   <div class="launch-main">
    <div class="line between wrap launch-heading"><span class="session-label"><i></i>${quick ? '下一场轻演练' : '下一场完整演练'}</span><span class="launch-model">${icon('spark')}${esc(connectionName())}</span></div>

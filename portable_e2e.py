@@ -76,6 +76,8 @@ def webview_probe(mode, port):
                         wait("document.querySelector('#capture-mode')")
                         js("document.querySelector('#capture-mode').value='text'")
                         js("document.querySelector('#capture-mode').dispatchEvent(new Event('change'))")
+                        if js("document.querySelector('#more-settings') !== null"):
+                            click("#more-settings > summary")
                         if js("document.querySelector('#read-q').checked"):
                             click("#read-q")
                         click("#consent")

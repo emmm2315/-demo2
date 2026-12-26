@@ -123,13 +123,30 @@ def run(browser, base):
     upload("new-file", [fixture("docx"), fixture("pptx")])
     t.fill("#project-name", "演练项目")
     t.click("#create")
-    done()
+    t.wait_for_selector(".quick-check")
+    assert not t.is_visible("#panel")
+    assert "本地规则" in t.inner_text(".model-status")
+    assert "96%" in t.inner_text(".quick-check")
+    op("model")
+    t.wait_for_selector("#modal-submit")
+    assert not t.is_visible("#analyst-mode")
+    t.click(".model-options > summary")
+    t.check('[name=mode][value=manual]')
+    assert t.is_visible("#provider-key") and not t.is_visible("#provider-url")
+    assert not t.is_visible("#provider-model")
+    t.click("#provider-advanced > summary")
+    assert t.is_visible("#provider-url") and t.is_visible("#provider-model")
+    op("closePanel")
     assert "96%" in t.inner_text("#deck-preview")
     fit()
     t.reload()
     t.wait_for_selector("#direct")
     assert not t.is_visible("#panel")
     op("direct")
+    assert t.input_value("#people") == "1"
+    assert not t.is_visible("#talk-limit") and not t.is_visible("#read-q")
+    assert t.is_visible("#test-device") and t.is_visible("[data-op=quick-text]")
+    t.click("#more-settings > summary")
     t.fill("#talk-limit", "4")
     op("lobby-model")
     t.wait_for_selector("#modal-submit")
@@ -214,6 +231,7 @@ def run(browser, base):
     t.locator(".chapter").nth(3).click()
     op("retry-piece")
     t.select_option("#capture-mode", "text")
+    t.click("#more-settings > summary")
     t.uncheck("#read-q")
     t.check("#consent")
     t.click("#begin-take")
@@ -296,6 +314,7 @@ def run(browser, base):
     op("direct")
     assert t.input_value("#talk-limit") == "3"
     t.select_option("#capture-mode", "video")
+    t.click("#more-settings > summary")
     t.select_option("#people", "2")
     assert "全体成员" in t.inner_text("#consent-label")
     recording()
@@ -322,6 +341,10 @@ def run(browser, base):
     done()
     t.wait_for_selector("[data-op=open-record]")
     assert len(finished_sessions()) == 3
+    t.click("#navigation [data-key=home]")
+    op("direct")
+    assert t.input_value("#people") == "2"
+    assert not t.is_visible("#people")
     assert not errors, errors
     context.close()
 
@@ -356,9 +379,32 @@ def text_review_run(browser, base):
         )
         t.fill("#project-name", "文字完整流程")
         t.click("#create")
+        t.wait_for_selector(".quick-check")
+        assert not t.is_visible("#panel")
+        op_question = t.inner_text(".quick-check b").split(" · ", 1)[1]
+        t.click(".quick-check [data-op=practice-item]")
+        t.wait_for_selector("#qa-limit", state="attached")
+        assert not t.locator("#talk-limit").count()
+        t.evaluate("""() => {
+            navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('denied', 'NotAllowedError') }
+        }""")
+        t.click("#test-device")
+        t.wait_for_selector("#device-state:has-text('检测失败')")
+        t.click("[data-op=quick-text]")
+        assert t.input_value("#capture-mode") == "text" and t.is_disabled("#begin-take")
+        t.click("#more-settings > summary")
+        t.uncheck("#read-q")
+        t.check("#consent")
+        t.click("#begin-take")
+        t.wait_for_selector("#question")
+        assert op_question in t.inner_text("#question")
+        t.fill("#manual-answer", "通过两门课程四十组任务做对照。")
+        t.click("[data-op=end-defense]")
         t.click("#modal-submit")
+        t.click("#navigation [data-key=home]")
         t.click("#direct")
         assert "汇报 5 分钟 + 问答 5 分钟" in t.inner_text("#session-summary")
+        t.click("#more-settings > summary")
         t.fill("#talk-limit", "3")
         assert "汇报 3 分钟" in t.inner_text("#session-summary")
         t.select_option("#capture-mode", "text")
@@ -388,7 +434,8 @@ def text_review_run(browser, base):
         sessions = t.evaluate(
             """async()=>{ const {list}=await import('./library.mjs'); return list('sessions') }"""
         )
-        assert len(sessions) == 1 and len(sessions[0]["cues"]) == 3
+        assert len(sessions) == 2
+        assert len(next(s for s in sessions if not s["target"])["cues"]) == 3
         for width in (360, 390, 760, 1366):
             t.set_viewport_size({"width": width, "height": 850})
             assert t.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
@@ -411,7 +458,7 @@ def remote_run(browser, base):
             desktop.locator("[data-op=new-file]").first.click()
         chooser.value.set_files([fixture("docx"), fixture("pptx")])
         desktop.locator("#create").click()
-        desktop.locator("#modal-submit").click()
+        desktop.wait_for_selector("#direct")
         desktop.wait_for_selector("#panel", state="hidden")
         desktop.locator("#navigation [data-key=prep]").click()
         desktop.locator("[data-key=outline]").click()
@@ -421,6 +468,7 @@ def remote_run(browser, base):
         desktop.locator("[data-op=direct]:visible").first.click()
         desktop.wait_for_selector("#capture-mode")
         desktop.select_option("#capture-mode", "text")
+        desktop.click("#more-settings > summary")
         if desktop.locator("#read-q").is_checked():
             desktop.uncheck("#read-q")
         desktop.select_option("#people", "2")
@@ -527,6 +575,7 @@ if __name__ == "__main__":
         patch.dict(os.environ, {"DAL_HOME": tmp, "RESEARCH_HOME": tmp}),
     ):
         server.studio = Studio(Path(tmp))
+        server.provider_store = server.ProviderStore(Path(tmp) / 'models.json')
         server.research = Service("test", "test")
         import imageio_ffmpeg
 

@@ -1687,6 +1687,26 @@ article,
   gap: 22px;
   align-items: start;
 }
+.quick-check {
+  margin-bottom: 16px;
+  padding: 16px 20px;
+  background: var(--primary-soft);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+.quick-check > div {
+  flex: 1 1 320px;
+}
+.quick-check p {
+  margin: 4px 0;
+}
+#more-settings > summary,
+.model-options > summary {
+  padding: 10px 0;
+  color: var(--primary);
+  font-size: 14px;
+}
 .lobby-options {
   position: sticky;
   top: 20px;

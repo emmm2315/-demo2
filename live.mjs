@@ -378,7 +378,7 @@ export function preview({
       ? settings.mode === 'audio'
         ? '麦克风已就绪，请试说一句话观察音量条。'
         : '设备已就绪，请试说一句话并确认画面正常。'
-      : '点击“检测设备”授权麦克风与摄像头；预览阶段不会开始正式录制。'
+      : '点击“开启设备检测”授权麦克风与摄像头；预览阶段不会开始正式录制。'
   }
 
   function emptyPreviewMarkup(mode) {
@@ -389,11 +389,13 @@ export function preview({
         ? '不使用摄像头和麦克风'
         : mode === 'audio'
           ? '使用麦克风录音并识别文字'
-          : '点击“检测设备”查看画面与音量'
+          : '点击“开启设备检测”查看画面与音量'
     return `${icon(iconName)}<h3>${title}</h3><p>${note}</p>`
   }
 
+  const singleLabel = target?.sid ? '单题重答' : '单题练习'
   function drawPreview() {
+    const expanded = $('more-settings')?.open
     releasePreview()
     consentGiven = false
     set(`<div class="lobby lobby-v3">
@@ -403,11 +405,11 @@ export function preview({
       </div>
       <div class="lobby-heading">
         <span class="step-badge">正式演练 · 开始前检查</span>
-        <h1>${target?.mode === 'chapter' ? '章节重讲' : target?.mode === 'answer' ? '单题重答' : '准备开始一场答辩'}</h1>
-        <p>${target ? '原场记录会保留，本次练习单独保存。' : '确认采集方式、语音转写与时间。开始正式录制后，练习提示会自动收起。'}</p>
+        <h1>${target?.mode === 'chapter' ? '章节重讲' : target?.mode === 'answer' ? singleLabel : '准备开始一场答辩'}</h1>
+        <p>${target?.sid ? '原场记录会保留，本次练习单独保存。' : target?.mode === 'answer' ? '无需汇报，确认后直接回答这道题。' : '确认采集方式、语音转写与时间。开始正式录制后，练习提示会自动收起。'}</p>
         <div class="lobby-flow" aria-label="开始流程"><span>${icon('settings')}设置演练</span><i></i><span>${icon('mic')}检测设备</span><i></i><span>${icon('play')}授权并开始</span></div>
       </div>
-      ${target ? `<div class="prior"><div class="line between wrap"><b>本次练习目标</b>${target.sid && target.segment ? btn('previous', '回看上次片段', 'link', '', 'id="prior-toggle"') : ''}</div><p>${esc(target.goal)}</p><small>${esc(target.action || '')}</small><div id="prior-media"></div></div>` : ''}
+      ${target ? `<div class="prior"><div class="line between wrap"><b>本次练习目标</b>${target.sid && target.segment ? btn('previous', '回看上次片段', 'link', '', 'id="prior-toggle"') : ''}</div><p>${esc(target.sid ? target.goal : target.question || target.goal)}</p><small>${esc(target.action || '')}</small><div id="prior-media"></div></div>` : ''}
       ${!window.isSecureContext ? `<div class="notice insecure-notice"><b>麦克风被浏览器安全策略禁用</b><p>局域网 HTTP 地址无法调用手机麦克风。请在电脑本机用 localhost 练习，或改用 HTTPS 局域网模式。</p>${btn('mobile-link', '查看手机 HTTPS 连接方法', 'soft')}</div>` : ''}
       <div class="lobby-grid">
         <section class="device-card">
@@ -430,7 +432,7 @@ export function preview({
             ]
               .map(([v, x]) => opt(v, x, settings.mode))
               .join('')}</select></label>
-            ${settings.mode !== 'text' ? btn('devices', icon('mic') + '检测设备', 'soft', '', 'id="test-device"') : ''}
+            ${settings.mode !== 'text' ? btn('devices', icon('mic') + '开启设备检测', 'primary', '', 'id="test-device"') : ''}
           </div>
           <div id="device-pickers" class="device-pickers"></div>
           ${capabilities.profile ? `<small class="privacy-note" id="device-profile">${esc(`${capabilities.profile.label} · ${capabilities.profile.cpu_cores} 核 / ${capabilities.profile.ram_gb} GB · 预转写并发 ${capabilities.profile.limits?.sync_concurrency || 3}`)}</small>` : ''}
@@ -445,6 +447,8 @@ export function preview({
         <section class="lobby-options settings-card">
           <div class="card-head"><h2>演练设置</h2><span class="tag ${settings.asr ? 'emerald' : ''}">${settings.mode === 'text' ? '文字模式' : settings.asr ? '语音转写开启' : '未开转写'}</span></div>
           <small id="session-summary" class="session-summary"></small>
+          ${settings.mode === 'text' ? '' : btn('quick-text', '无需设备，文字快速开练', 'soft wide')}
+          <details id="more-settings" ${expanded ? 'open' : ''}><summary>更多设置</summary>
           <div class="pair">
             ${target?.mode === 'answer' ? '' : `<label>汇报时长（分钟）<input type="number" inputmode="numeric" id="talk-limit" value="${settings.talk}" min="1" max="30"></label>`}
             ${target?.mode === 'chapter' ? '' : `<label>问答时长（分钟）<input type="number" inputmode="numeric" id="qa-limit" value="${settings.ask}" min="1" max="30"></label>`}
@@ -456,8 +460,7 @@ export function preview({
             ${btn('lobby-model', '切换模型', 'soft')}
           </div>
           ${target?.mode === 'chapter' ? '' : `<label class="tick"><input type="checkbox" id="read-q" ${settings.tts ? 'checked' : ''}><span>语音播报评委问题<small>建议佩戴耳机，避免评委声音被再次录入</small></span></label>
-          ${ttsReady ? `<label>评委音色<select id="judge-voice" ${settings.tts ? '' : 'disabled'}>${voices.map((v) => opt(v.id, v.label, settings.voice)).join('')}</select></label>` : ''}
-          <small id="tts-note" class="privacy-note" ${settings.tts ? '' : 'hidden'}>播报时，题目文字会发送给${ttsProvider}合成语音，录音录像不会发送。</small>`}
+          ${ttsReady ? `<label>评委音色<select id="judge-voice" ${settings.tts ? '' : 'disabled'}>${voices.map((v) => opt(v.id, v.label, settings.voice)).join('')}</select></label>` : ''}`}
           ${
             settings.mode !== 'text'
               ? `<div class="asr-block">
@@ -475,11 +478,13 @@ export function preview({
                 ${settings.mode === 'video' ? `<div class="vision-settings"><label class="tick"><input type="checkbox" id="screening" ${settings.vision ? 'checked' : ''} ${!capabilities.vision ? 'disabled' : ''}><span>复盘时进行端侧姿态检查<small>${capabilities.vision ? '人脸 + 33 点人体姿态；提示持续低头、歪头、身体倾斜、手部遮脸或出画，不做情绪与自信度评分' : '首次使用需安装本机视觉组件；安装后画面无需上传'}</small></span></label>${!capabilities.vision ? `<div class="asr-install-box"><p>只在本机分析录像，约每秒抽取一帧。多人答辩不会直接判为异常。</p>${btn('install-vision', visionInstallText.includes('正在') ? '正在安装…' : '安装端侧姿态识别', 'soft', '', `id="install-vision-btn" ${visionInstallText.includes('正在') ? 'disabled' : ''}`)}<small id="vision-install-state" role="status">${esc(visionInstallText || '也可以暂不安装，不影响录制和语音问答。')}</small></div>` : ''}</div>` : ''}`
               : ''
           }
+          </details>
           <div class="consent">
-            <small>${settings.mode === 'text' ? '本场仅保存文字、页码与时间。' : `采集${recordLabel()}、页码与时间，分片保存在当前浏览器及本机服务目录。`}${connection || analyst ? '所选外部模型会收到材料摘录、问答日志与相关转写，复测含上次对应回答和本版证据。不发送音视频文件。' : '本地评委与复盘不外发材料。'}</small>
+            <small>${settings.mode === 'text' ? '本场仅保存文字、页码与时间。' : `确认开始后才录制，${recordLabel()}、页码与时间保存在本机。`}${connection || analyst ? '所选外部模型会收到材料摘录、问答日志与相关转写，复测含上次对应回答和本版证据。不发送音视频文件。' : '评委与复盘使用本地规则。'}</small>
+            ${target?.mode === 'chapter' ? '' : `<small id="tts-note" class="privacy-note" ${settings.tts ? '' : 'hidden'}>播报时，题目文字会发送给${ttsProvider}合成语音，录音录像不会发送。</small>`}
             <label class="tick consent-tick"><input type="checkbox" id="consent"><span id="consent-label"></span></label>
           </div>
-          <button id="begin-take" class="primary wide" data-op="begin" disabled>${icon('play')}${settings.mode === 'text' ? '开始文字练习' : '开始录制并进入汇报'}</button>
+          <button id="begin-take" class="primary wide" data-op="begin" disabled>${icon('play')}${settings.mode === 'text' ? '开始文字练习' : '开始录制'}</button>
           <small id="ready-label" role="status"></small>
         </section>
       </div>
@@ -513,6 +518,11 @@ export function preview({
       $('consent').checked = false
       readiness()
     }
+    document.querySelector('[data-op="quick-text"]')?.addEventListener('click', () => {
+      $('capture-mode').value = 'text'
+      $('capture-mode').dispatchEvent(new Event('change'))
+      $('consent').focus()
+    })
     $('capture-mode').onchange = (e) => {
       syncOptions()
       consentGiven = $('consent')?.checked ?? consentGiven
@@ -595,14 +605,14 @@ export function preview({
     if ($('session-summary'))
       $('session-summary').textContent =
         target?.mode === 'answer'
-          ? `单题重答 · 问答 ${ask} 分钟`
+          ? `${singleLabel} · 问答 ${ask} 分钟`
           : target?.mode === 'chapter'
             ? `章节重讲 · 汇报 ${talk} 分钟`
             : `汇报 ${talk} 分钟 + 问答 ${ask} 分钟 · ${settings.people === 1 ? '单人' : settings.people + ' 人同场'}`
     $('begin-take').disabled = lock || needs || !checked
     if ($('begin-take-mobile')) $('begin-take-mobile').disabled = lock || needs || !checked
     const note = needs
-      ? '请先点击“检测设备”确认麦克风可用（也可切换为仅麦克风或文字练习）。'
+      ? '请开启设备检测，或直接选择文字快速开练。'
       : !checked
         ? '勾选知情同意后即可开始。'
         : settings.mode === 'text'

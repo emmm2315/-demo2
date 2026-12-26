@@ -62,6 +62,7 @@ def check(browser, base, fake):
 
     def begin():
         t.select_option("#capture-mode", "text")
+        t.click("#more-settings > summary")
         t.uncheck("#read-q")
         t.check("#consent")
         t.click("#begin-take")
@@ -81,6 +82,8 @@ def check(browser, base, fake):
     t.fill("#source", "我们的检索工具在实验样本中实测准确率为96%。")
     t.fill("#project-name", "端云联调")
     t.click("#create")
+    t.locator('[data-op=model]').first.click()
+    t.click(".model-options > summary")
     t.check('input[name=mode][value="saved:custom"]')
     t.select_option("#analyst-mode", "saved:deepseek")
     t.click("#modal-submit")
@@ -177,7 +180,8 @@ def check(browser, base, fake):
     t.wait_for_selector("#direct")
     fake.fail = True
     t.click("#direct")
-    t.wait_for_function("document.body.innerText.includes('deep-same-account')")
+    t.wait_for_selector(".judge-model-row", state="attached")
+    assert "deep-same-account" in t.text_content(".judge-model-row")
     begin()
     t.fill("#manual-answer", "演示系统的检索过程。")
     t.click("#end-talk")
