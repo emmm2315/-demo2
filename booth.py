@@ -30,8 +30,8 @@ OCR = ROOT / ".ocr"
 MAX_BLOCK = 24 * 1024 * 1024
 MAX_WAV = 64 * 1024 * 1024
 PROMPTS = {
-    "judge": """你是唯一的现场评委，当前只主持和提问。汇报已经结束。根据汇报和最近的问答逐项核实论据，
-优先考虑未覆盖的重要主张，回答已充分就换角度。回复 JSON。action 只能是 new（新题）、follow（只追一项未答要点）
+    "judge": """你是现场评委。确认本轮说完后，根据汇报和最近的问答逐项核实论据，
+优先考虑未覆盖的重要主张，回答已充分就换角度。回复 JSON。完成发言后的 action 只能是 new（新题）、follow（只追一项未答要点）
 或 finish（没有值得再问的问题）。source 选给出的题目 id，若追问沿用当前 id。q 只包含一个中文问句，
 不提供答案、打分、纠错、评价或建议。若用户说不知道，或连续重复，转到别的角度。不要复述已解释的内容。
 如果用户说明了数字口径不同，请追问该结论能否成立。gap 仅供会后复核，简述为什么要追问或结束。
@@ -79,6 +79,21 @@ SCHEMAS = {
         ],
     ),
 }
+
+
+# The same call that checks the end of a turn also drafts the next question.
+PROMPTS["handoff"] = """你是现场评委，正在听汇报或回答。先根据 turn.phase、turn.tail 和问题判断发言人是否已经交出话轮。
+停顿仅是检查时机，不能把停顿或时间用完当作完成。talk 只在整场汇报自然收束、明确致谢或邀请提问时结束；
+翻页、切换成员、介绍完单个要点、准备演示均继续听。chapter 只需本节讲完。
+answer 中只判断本轮发言有无说完，答得不充分也可能已经说完，可在下一问追问。列举未完、迟疑、半句、准备补充时继续听。
+不确定时 handoff.status 填 wait，action 填 wait，assessment.status 填 none，其余文本留空。
+确定说完时 handoff.status 填 done，handoff.quote 逐字摘录 turn.tail 的最后 4 至 40 字（短答取全部，包含末尾词）。
+此时才按以下规则一并准备下一问。finish 只表示全部问答结束，不表示单题说完。汇报结束后优先提出第一题。
+""" + PROMPTS["judge"]
+SCHEMAS["handoff"] = object_schema(
+    **{**SCHEMAS["judge"]["properties"], "action": ("new", "follow", "finish", "wait")},
+    handoff=object_schema(status=("done", "wait"), quote="string"),
+)
 
 
 class StateError(Exception):
@@ -811,9 +826,15 @@ class Studio:
             return self.begin(owner, sid, body["version"])
         if action == "finish":
             return self.close(owner, sid, body)
-        if action == "judge":
+        if action in ("judge", "handoff"):
             self.ensure(owner, sid, "recording")
-            return call("judge", body)
+            if action == "handoff":
+                turn = body.get("turn")
+                if not isinstance(turn, dict) or turn.get("phase") not in ("talk", "answer", "chapter"):
+                    raise ValueError("invalid turn")
+                if not isinstance(turn.get("tail"), str) or not 0 < len(turn["tail"].strip()) <= 600:
+                    raise ValueError("invalid transcript")
+            return call(action, body)
         if action == "report":
             return self.analyze(owner, sid, body, call)
         if action == "screen":

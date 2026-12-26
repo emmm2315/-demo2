@@ -61,6 +61,19 @@ class StudioCase(unittest.TestCase):
         self.call("erase", owner="stranger")
         self.db.ensure("owner", self.sid, "recording")
 
+    def test_handoff_is_only_accepted_during_a_recording_with_an_actual_turn(self):
+        respond = Mock(return_value={"action": "wait", "handoff": {"status": "wait", "quote": ""}})
+        for turn in ({}, {"phase": "asking", "tail": "评委提问"}, {"phase": "answer", "tail": " "},
+                     {"phase": "talk", "tail": "长" * 601}):
+            self.assertRaises(ValueError, self.call, "handoff", {"turn": turn}, respond)
+        respond.assert_not_called()
+        body = {"turn": {"phase": "talk", "tail": "我们还有最后一个要点"}}
+        self.assertEqual(self.call("handoff", body, respond)["action"], "wait")
+        respond.assert_called_once_with("handoff", body)
+        self.call("finish", {"confirmed": True, "expected": 0})
+        self.assertRaises(StateError, self.call, "handoff", body, respond)
+        self.assertEqual(respond.call_count, 1)
+
     def test_confirmation_and_idempotency(self):
         fn = Mock(return_value={"summary": "ok", "findings": []})
         self.assertRaises(StateError, self.call, "report", {}, fn)

@@ -303,6 +303,7 @@ export class Recorder {
     const vad = this.vad || (this.vad = createVadState())
     const { speech, emit, hardCut } = stepVad(vad, rms, dur, span)
     if (speech) {
+      this.onSpeech?.(dur)
       this.lastVoiceEnd = to
       if (!this.heardSpeech) {
         const lead = this.preroll.filter((x) => x.from >= from - 360).slice(-4)
@@ -486,9 +487,10 @@ export class Recorder {
     this.mic?.resume()
   }
 
-  async endAudio() {
-    if (!this.active) return this.turnEmitted || []
+  async endAudio(stillComplete = null) {
+    if (!this.active) return stillComplete ? null : this.turnEmitted || []
     await this.mic?.flush()
+    if (stillComplete && (!this.active || !stillComplete())) return null
     this.active = false
     if (this.asrEnabled && this.heardSpeech && this.items.length) this._emitUtterance()
     this._resetUtterance()

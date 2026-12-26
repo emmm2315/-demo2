@@ -398,7 +398,7 @@ def infer(task, payload):
         },
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
-    raw = chat_completion(connection, messages, json_mode=True, timeout=12 if task == "judge" else 60)
+    raw = chat_completion(connection, messages, json_mode=True, timeout=12 if task in ("judge", "handoff") else 60)
     return parse_model(raw)
 
 

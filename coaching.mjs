@@ -42,6 +42,7 @@ export function exportLog(s) {
   return {
     format: 'dal-session-v1', session: s.id, version: s.versionNumber, revision: s.revision,
     created: s.created, endedAt: s.endedAt, judge: s.judge, analyst: s.analyst,
+    autoAdvance: !!s.settings?.autoAdvance,
     baseline: s.target?.sid, previousSegment: s.target?.segment, evidence: citation(s.target?.evidence),
     turns: turnLog(s, true), events: s.journal || [],
     coverage: s.analysis?.coverage, retest: s.analysis?.retest, confirmation: s.confirmation, findings: s.analysis?.findings || [],
