@@ -1,3 +1,4 @@
+import { comparisonClip } from './practice.mjs'
 import { checkPause, confirmedTurn, localDeadline, TurnGuard } from './turns.mjs'
 import {
   logStep, modelLabel, modelJournal, recentTurns, modelMaterial, judgeSources,
@@ -140,6 +141,8 @@ export function preview({
     capabilities.tts_provider === 'openai' ? '服务端配置的语音接口' : '微软在线语音服务（如网络需代理会自动使用系统代理）'
   if (!voices.some((v) => v.id === settings.voice)) settings.voice = 'yunyang'
 
+  const route = target?.range?.pages
+  let routeIndex = 0
   let s,
     recorder,
     stream,
@@ -161,6 +164,7 @@ export function preview({
     deviceSeq = 0
   let consentGiven = false,
     cameraLost = false,
+    videoView = false,
     lastUrl = '',
     lastVoiceAt = -99999,
     captureToken = 0,
@@ -235,7 +239,7 @@ export function preview({
       return
     }
     const prior = await get('sessions', target.sid)
-    const clip = prior?.segments.find((t) => t.id === target.segment)
+    const clip = comparisonClip(prior, target)
     if (!prior?.confirmed || !clip) return toast('上一场记录已不可用。')
     const blob = prior.count ? await replayBlob(prior) : null
     if (el !== $('prior-media') || phase !== 'preview' || lock) return
@@ -348,8 +352,20 @@ export function preview({
     }
   }
   function keyboard(e) {
+    if (e.key === 'Escape' && videoView && !document.querySelector('dialog[open]')) {
+      setVideoView(false)
+      return
+    }
+    if (e.key === 'Escape' && s?.zoom && !document.querySelector('dialog[open]')) {
+      actions.magnify()
+      return
+    }
     if (document.querySelector('dialog[open]') || e.target?.closest?.('input,select,textarea,[contenteditable]'))
       return
+    if (e.code === 'KeyV' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+      setVideoView(!videoView)
+      return
+    }
     if (['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) {
       e.preventDefault()
       navigate(['ArrowLeft', 'PageUp'].includes(e.key) ? -1 : 1)
@@ -409,7 +425,8 @@ export function preview({
         <p>${target?.sid ? '原场记录会保留，本次练习单独保存。' : target?.mode === 'answer' ? '无需汇报，确认后直接回答这道题。' : '确认采集方式、语音转写与时间。开始正式录制后，练习提示会自动收起。'}</p>
         <div class="lobby-flow" aria-label="开始流程"><span>${icon('settings')}设置演练</span><i></i><span>${icon('mic')}检测设备</span><i></i><span>${icon('play')}授权并开始</span></div>
       </div>
-      ${target ? `<div class="prior"><div class="line between wrap"><b>本次练习目标</b>${target.sid && target.segment ? btn('previous', '回看上次片段', 'link', '', 'id="prior-toggle"') : ''}</div><p>${esc(target.sid ? target.goal : target.question || target.goal)}</p><small>${esc(target.action || '')}</small><div id="prior-media"></div></div>` : ''}
+      ${target ? `<div class="prior"><div class="line between wrap"><b>本次练习目标</b>${target.sid && target.segment ? btn('previous', '回看上次片段', 'link', '', 'id="prior-toggle"') : ''}</div><p>${esc(target.sid ? target.goal : target.question || target.goal)}</p><small>${esc(target.action || '')}</small>
+      ${route?.length ? `<p>本章页序　${route.map(p => p+1).join(' → ')} · 上次 ${((target.range.to-target.range.from)/1000).toFixed(1)} 秒${target.range.goalMs ? ' · 目标 ' + target.range.goalMs/1000 + ' 秒' : ''}</p>` : ''}<div id="prior-media"></div></div>` : ''}
       ${!window.isSecureContext ? `<div class="notice insecure-notice"><b>麦克风被浏览器安全策略禁用</b><p>局域网 HTTP 地址无法调用手机麦克风。请在电脑本机用 localhost 练习，或改用 HTTPS 局域网模式。</p>${btn('mobile-link', '查看手机 HTTPS 连接方法', 'soft')}</div>` : ''}
       <div class="lobby-grid">
         <section class="device-card">
@@ -450,7 +467,7 @@ export function preview({
           ${settings.mode === 'text' ? '' : btn('quick-text', '无需设备，文字快速开练', 'soft wide')}
           <details id="more-settings" ${expanded ? 'open' : ''}><summary>更多设置</summary>
           <div class="pair">
-            ${target?.mode === 'answer' ? '' : `<label>汇报时长（分钟）<input type="number" inputmode="numeric" id="talk-limit" value="${settings.talk}" min="1" max="30"></label>`}
+            ${target?.mode === 'answer' || target?.range?.goalMs ? '' : `<label>汇报时长（分钟）<input type="number" inputmode="numeric" id="talk-limit" value="${settings.talk}" min="1" max="30"></label>`}
             ${target?.mode === 'chapter' ? '' : `<label>问答时长（分钟）<input type="number" inputmode="numeric" id="qa-limit" value="${settings.ask}" min="1" max="30"></label>`}
           </div>
           <label>同场人数<select id="people">${[1, 2, 3, 4, 5, 6, 7, 8].map((i) => opt(i, i === 1 ? '单人' : i + ' 人 · 共用一台设备', settings.people)).join('')}</select></label>
@@ -607,7 +624,7 @@ export function preview({
         target?.mode === 'answer'
           ? `${singleLabel} · 问答 ${ask} 分钟`
           : target?.mode === 'chapter'
-            ? `章节重讲 · 汇报 ${talk} 分钟`
+            ? target.range?.goalMs ? `章节重讲 · 目标 ${target.range.goalMs/1000} 秒` : `章节重讲 · 汇报 ${talk} 分钟`
             : `汇报 ${talk} 分钟 + 问答 ${ask} 分钟 · ${settings.people === 1 ? '单人' : settings.people + ' 人同场'}`
     $('begin-take').disabled = lock || needs || !checked
     if ($('begin-take-mobile')) $('begin-take-mobile').disabled = lock || needs || !checked
@@ -943,12 +960,15 @@ export function preview({
   }
 
   function controls() {
+    if (route?.length) return `<div class="pager">${ib('prev','上一页','left','',routeIndex === 0 ? 'disabled' : '')}
+      <select id="page-select" aria-label="章节页序">${route.map((p,i) => opt(i, (i+1) + ' / ' + route.length + ' · 第 ' + (p+1) + ' 页',routeIndex)).join('')}</select>
+      ${ib('next','下一页','right','',routeIndex >= route.length-1 ? 'disabled' : '')}</div>`
     return `<div class="pager">${ib('prev', '上一页', 'left', '', pg === 0 ? 'disabled' : '')}
       <label class="goto"><select id="page-select" aria-label="跳到第几页">${deck.pages.map((p, i) => opt(i, '第 ' + (i + 1) + ' 页', pg)).join('')}</select><span>/ ${deck.pages.length}</span></label>
       ${ib('next', '下一页', 'right', '', pg >= deck.pages.length - 1 ? 'disabled' : '')}</div>`
   }
   function bindPages() {
-    if ($('page-select')) $('page-select').onchange = (e) => navigate(+e.target.value - pg)
+    if ($('page-select')) $('page-select').onchange = (e) => navigate(+e.target.value - (route?.length ? routeIndex : pg))
   }
   function navigate(delta) {
     if (
@@ -957,7 +977,8 @@ export function preview({
       !['talk', 'preview', 'answer', 'asking', 'ready-to-end'].includes(phase)
     )
       return
-    const n = Math.min(deck.pages.length - 1, Math.max(0, pg + delta))
+    if (route?.length) routeIndex = Math.max(0, Math.min(route.length-1, routeIndex+delta))
+    const n = route?.length ? route[routeIndex] : Math.min(deck.pages.length - 1, Math.max(0, pg + delta))
     if (pg === n) return
     if (phase === 'preview') {
       pg = n
@@ -968,6 +989,7 @@ export function preview({
       return
     }
     guard.cancel()
+    if (phase !== 'talk' && !s.zoom) s.returnPage = pg
     if (phase === 'talk') {
       readTyped()
       current.to = stamp()
@@ -1019,6 +1041,7 @@ export function preview({
   }
 
   function remainingTime(now) {
+    if (target?.range?.goalMs) return target.range.goalMs - now
     const budget = s.qaAt == null ? settings.talk : settings.ask
     return budget * 60000 - (now - (s.qaAt ?? 0))
   }
@@ -1066,6 +1089,7 @@ export function preview({
           turn_id: target?.mode === 'chapter' ? '' : current?.id || '',
           question: ['asking', 'answer'].includes(phase) ? current?.q || '' : '',
           remaining_sec: Math.sign(left) * Math.ceil(Math.abs(left) / 1000),
+          viewpoint: $('view-switch') && !cameraLost && !ending ? (videoView ? 'video' : 'presentation') : '',
           demo_active: Boolean(s?.demos?.at(-1) && !s.demos.at(-1).to),
         },
       }),
@@ -1095,6 +1119,7 @@ export function preview({
           if (command.seq <= remoteSeq) continue
           remoteSeq = command.seq
           const type = command.action
+          if (type === 'view' && ['video','presentation'].includes(command.value)) setVideoView(command.value === 'video')
           if (type === 'prev') navigate(-1)
           if (type === 'next') navigate(1)
           if (type === 'demo_toggle' && phase === 'talk') {
@@ -1131,6 +1156,28 @@ export function preview({
 
   function thinkingIndicator() {
     return `<span class="judge-thinking" role="status"><span class="thought-pulse" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>评委思考中</span>`
+  }
+
+  // Reuse the same muted camera and capture stream. Changing the layout must
+  // not rerender the current prompt, reset typed input or interrupt recording.
+  function setVideoView(on) {
+    const toggle = $('view-switch')
+    if (!toggle || ending || (on && cameraLost)) return
+    videoView = on
+    const camera = $('self')
+    const panel = $('speaker-view')
+    panel.hidden = !on
+    stage.querySelector('.stage-material').hidden = on || (phase !== 'talk' && !s.zoom)
+    stage.querySelector('.scene').classList.toggle('magnified', phase !== 'talk' && (on || !!s.zoom))
+    if (on) panel.append(camera)
+    else stage.querySelector('.stage-foot').prepend(camera)
+    camera.hidden = !on && (s.hideSelf || cameraLost)
+    toggle.textContent = on ? '演示视角' : '视频视角'
+    toggle.setAttribute('aria-pressed', String(on))
+    if ($('self-toggle')) $('self-toggle').hidden = on || cameraLost
+    const materials = stage.querySelector('[data-op="magnify"]')
+    if (materials) materials.hidden = on
+    toggle.hidden = cameraLost
   }
 
   function drawLive() {
@@ -1189,27 +1236,29 @@ export function preview({
           <div class="line wrap procedural-actions">${phase === 'error' ? btn('retry-live', '重试', 'primary') + (retryKind === 'transcribe' ? btn('skip-transcribe', '跳过本次继续', 'soft') : connection ? btn('local-live', '改用本地规则继续', 'soft') : '') : ''}${broken || phase === 'ready-to-end' ? btn('end-defense', '确认结束答辩', 'primary') : ''}</div>
         </div></div>`
 
-    set(`<div class="onair onair-light ${talking ? 'presenting' : 'question-floor'}">
+    set(`<div class="onair onair-light ${s.projector ? 'projector' : ''} ${talking ? 'presenting' : 'question-floor'}">
       <header class="live-top">
         <div class="line live-left wrap">
           <span class="record-state ${broken ? 'stopped' : isRecording(s) ? 'recording' : ''}">${broken ? '已中断' : isRecording(s) ? (settings.mode === 'audio' ? '正在录音' : '正在录制') : '文字练习'}${talking ? '<span id="elapsed"></span>' : ''}</span>
           ${talking ? `<span class="live-meta">${info()}</span>` : ''}
         </div>
         <div class="live-clock"><span>${title}</span><strong id="time-left"></strong>${talking ? '<small id="time-note">汇报剩余时间</small>' : ''}</div>
-        <div class="line live-right">${btn('remote-pair', icon('phone') + (remoteToken ? '遥控已开启' : '手机遥控'), 'soft')}${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
+        <div class="line live-right">${btn('projector',s.projector ? '常规视图' : '投屏视图','soft','',`aria-pressed="${!!s.projector}"`)}${btn('remote-pair', icon('phone') + (remoteToken ? '遥控已开启' : '手机遥控'), 'soft')}${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
       </header>
       ${canType && handsFree() ? `<div id="pending-judge" hidden>${thinkingIndicator()}</div>` : ''}
       <div class="video-note" id="video-note" ${cameraLost ? '' : 'hidden'}>摄像头画面中断，麦克风与录音仍在继续，不影响语音问答。</div>
       <div class="scene ${talking ? 'scene-talk' : 'scene-qa'} ${!talking && s.zoom ? 'magnified' : ''}">
         ${talking ? '' : judge}
+        ${video && (talking || qVisible) ? '<div id="speaker-view" hidden></div>' : ''}
         <div class="stage-material" ${talking || (s.zoom && qVisible) ? '' : 'hidden'}>
           <div id="material-area">${talking || s.zoom ? slide(deck, pg) : ''}</div>
-          <div class="stage-foot">${video && (talking || s.zoom) ? `<video id="self" muted autoplay playsinline ${s.hideSelf ? 'hidden' : ''}></video>` : ''}<div id="pager-wrap">${controls()}</div></div>
+          <div class="stage-foot">${video && (talking || qVisible) ? `<video id="self" muted autoplay playsinline ${s.hideSelf ? 'hidden' : ''}></video>` : ''}<div id="pager-wrap">${controls()}</div></div>
         </div>
       </div>
       ${!talking ? `<div class="entry-wrap">${entry}</div>` : `<div class="entry-wrap talk-entry">${entry}</div>`}
       ${talking || qVisible ? `<footer class="live-bottom">
         <div class="line wrap live-tools-left">
+          ${video ? btn('view-switch','视频视角','soft','','id="view-switch" title="切换演示与视频视角 (V)" aria-keyshortcuts="V"') : ''}
           ${talking ? voicePanelMarkup() : btn('magnify', icon('files') + (s.zoom ? '收起材料' : '查看材料'), 'soft', '', `aria-pressed="${!!s.zoom}"`)}
           ${qVisible && voice ? btn('reread', icon('sound') + '重播', 'soft', '', 'id="reread"') : ''}
           ${video && (talking || s.zoom) ? btn('self', icon('eye') + (s.hideSelf ? '显示预览' : '隐藏预览'), 'soft', '', 'id="self-toggle"') : ''}
@@ -1231,7 +1280,10 @@ export function preview({
       $('manual-answer').value = draft
       if (draft.trim() && $('typing-state')) $('typing-state').textContent = '有未保存输入'
     }
-    if ($('self')) $('self').srcObject = stream
+    if ($('self')) {
+      $('self').srcObject = stream
+      setVideoView(videoView)
+    }
     bindPages()
     if ($('manual-tools')) {
       const tools = $('manual-tools')
@@ -1283,6 +1335,8 @@ export function preview({
   function onLiveVideoEnded() {
     if (cameraLost || phase === 'preview' || !s || s.confirmed) return
     cameraLost = true
+    videoView = false
+    setVideoView(false)
     s.deviceNotes = [...(s.deviceNotes || []), { at: stamp(), text: '摄像头画面中断，录音与问答继续' }]
     persist().catch(() => {})
     if ($('video-note')) $('video-note').hidden = false
@@ -1402,7 +1456,7 @@ export function preview({
       deck: deck.id,
       briefs: Object.fromEntries(docs.filter((d) => d.brief).map((d) => [d.id, d.pages])),
       created: Date.now(),
-      settings: { ...structuredClone(settings), autoAdvance: handsFree(), speechEngine: settings.asr ? capabilities.speech_engine : null },
+      settings: { ...structuredClone(settings), talk: target?.range?.goalMs ? target.range.goalMs / 60000 : settings.talk, autoAdvance: handsFree(), speechEngine: settings.asr ? capabilities.speech_engine : null },
       target: target || null,
       first: first || null,
       weak,
@@ -1544,10 +1598,12 @@ export function preview({
       lastPage: pg === deck.pages.length - 1 || (!!deck.brief && s.pages.length === 1), overdue: remainingTime(now) <= 0, chapter, cloud: !!connection,
     }
     const mode = checkPause(input)
-    if (mode === 'hold') return
+    if (mode === 'hold' || (mode !== 'explicit' && route?.length && routeIndex < route.length-1)) return
     const ticket = guard.begin(lastTranscriptSeq)
     const token = captureToken
     const part = current
+    logStep(s, now, '交接检查', { segment: part.id, source: mode, quote: tail.slice(-40),
+      ms: input.quietMs, reason: (chapter ? '章节' : talk ? '汇报' : '回答') + ' · 停顿时长' })
     const valid = () => guard.current(ticket) && canAdvance() && part === current &&
       token === captureToken && lastTranscriptSeq === ticket.seq
     let prepared = null
@@ -1726,6 +1782,10 @@ export function preview({
 
   async function pose(next) {
     lastError = ''
+    if (s.zoom && Number.isInteger(s.returnPage) && pg !== s.returnPage) {
+      pg = s.returnPage
+      markPage()
+    }
     s.zoom = false
     s.showInput = settings.mode === 'text' || !settings.asr
     const parent = next.parent ? current : null
@@ -1909,6 +1969,7 @@ export function preview({
     guard.cancel()
     responding = true
     const id = ++request
+    if (!prepared) logStep(s, stamp(), '手动交接', { segment: current?.id, reason: skip ? '跳过' : talk ? '进入问答' : '提交本题' })
     const end = prepared ? Math.min(stamp(), Math.max(current.to, lastVoiceAt + 150)) : stamp()
     readTyped()
     if (current) {
@@ -1984,8 +2045,11 @@ export function preview({
       settings.mode === 'text' ? '正在整理文字、页码与时间，请保留本页。' : '正在停止音视频采集并整理最后的转写，请保留本页。',
     )
     try {
-      await captureStop
-      await recorder.stop()
+      try {
+        await captureStop
+      } finally {
+        await recorder.stop()
+      }
       showSaving(
         settings.mode === 'text' ? '文字记录已保存' : '录制已停止',
         settings.mode === 'text' ? '正在生成本场复盘…' : '正在完成最后几句本机语音识别…',
@@ -2005,21 +2069,33 @@ export function preview({
       if (s.interrupted || (isRecording(s) && !s.count)) s.partial = true
       s.confirmed = true
       s.endedAt = Date.now()
-      await persist()
-      syncTake(s, capabilities.profile?.limits?.sync_concurrency || 3)
-      shutdown()
-      await finished(s, analyst)
     } catch {
       s.partial = true
       s.confirmed = true
-      await persist().catch(() => {})
-      shutdown()
-      await finished(s, null)
-      toast('本场有缺失，请在记录中检查。')
+      s.endedAt = Date.now()
+      logStep(s, end, '结束时采集异常', { reason: '请检查末段录制及转写' })
     }
+    await saveFinal()
+  }
+
+  async function saveFinal() {
+    showSaving('正在写入本场记录', '保存成功后将自动打开复盘。')
+    try {
+      await persist()
+    } catch (err) {
+      set(`<div class="saving"><div class="saving-card"><h2>本场尚未保存</h2>
+        <p>请保持本页打开，检查存储空间后重试。不会重复创建场次。</p><small>${esc(reason(err))}</small>
+        ${btn('retry-save','重新保存','primary')}</div></div>`)
+      return
+    }
+    syncTake(s, capabilities.profile?.limits?.sync_concurrency || 3)
+    shutdown()
+    await finished(s, s.partial ? null : analyst)
+    if (s.partial) toast('本场有缺失，请在记录中检查。')
   }
 
   Object.assign(actions, {
+    'retry-save': saveFinal,
     previous: showPrevious,
     'exit-lobby': () => {
       if (!lock) {
@@ -2119,7 +2195,23 @@ export function preview({
       drawLive()
       await persist().catch(problem)
     },
+    'view-switch': () => setVideoView(!videoView),
+    projector: () => {
+      if (!s || ending) return
+      s.projector = !s.projector
+      stage.querySelector('.onair')?.classList.toggle('projector', s.projector)
+      const toggle = stage.querySelector('[data-op="projector"]')
+      toggle.textContent = s.projector ? '常规视图' : '投屏视图'
+      toggle.setAttribute('aria-pressed', String(s.projector))
+    },
     magnify: () => {
+      if (!['asking','answer'].includes(phase)) return
+      guard.cancel()
+      if (!s.zoom) s.returnPage = pg
+      else if (Number.isInteger(s.returnPage) && pg !== s.returnPage) {
+        pg = s.returnPage
+        markPage()
+      }
       s.zoom = !s.zoom
       drawLive()
     },

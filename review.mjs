@@ -1,5 +1,6 @@
+import { indexClips, clipCues, chapterRange, comparisonClip } from './practice.mjs'
 import {
-  modelLabel, modelJournal, modelMaterial, analystTurns, exportLog, logStep, verifiedFindings,
+  handoffs, modelLabel, modelJournal, modelMaterial, analystTurns, exportLog, logStep, verifiedFindings,
   retestContext, verifyRetest, retestOutcome,
 } from './coaching.mjs'
 import { $, actions, btn, ib, icon, esc, clock, opt, tag, modal, date, download, toast } from './ui.mjs'
@@ -28,7 +29,7 @@ export function closeReview() {
 }
 export function sections(s) {
   return (
-    s.chapters ||
+    (s.chapters && indexClips(s, s.chapters)) ||
     s.segments.map((c, i) => ({
       id: c.id,
       kind: c.kind,
@@ -44,12 +45,13 @@ export function sections(s) {
 }
 export function splitAt(chapters, i, value) {
   const old = chapters[i]
+  const left = old.goalMs ? 100 * Math.round(old.goalMs * (value-old.from)/(old.to-old.from)/100) : 0
   if (!Number.isFinite(value) || value < old.from + 200 || value > old.to - 200)
     throw Error('请选在本段内，前后至少留 0.2 秒。')
   return [
     ...chapters.slice(0, i),
-    { ...old, to: value },
-    { ...old, id: crypto.randomUUID(), from: value, name: old.name + ' · 后段' },
+    { ...old, to: value, goalMs: left },
+    { ...old, goalMs: (old.goalMs || 0) - left, id: crypto.randomUUID(), from: value, name: old.name + ' · 后段' },
     ...chapters.slice(i + 1),
   ]
 }
@@ -59,7 +61,7 @@ export function mergeAt(chapters, i) {
   if (!b || b.kind !== a.kind) throw Error('只能合并相邻的同类片段。')
   return [
     ...chapters.slice(0, i),
-    { ...a, to: b.to, ids: [...new Set([...a.ids, ...b.ids])], name: a.name + ' / ' + b.name },
+    { ...a, goalMs: a.goalMs && b.goalMs ? a.goalMs + b.goalMs : 0, to: b.to, ids: [...new Set([...a.ids, ...b.ids])], name: a.name + ' / ' + b.name },
     ...chapters.slice(i + 2),
   ]
 }
@@ -87,8 +89,9 @@ function issueText(s, finds, m) {
 function previousFinding(s, old) {
   if (!old) return '原场次已删除或无法读取，仅保留本次记录。'
   if (old.version !== s.version) return '两场材料版本不同。请先核对改动，不把材料更新直接当作个人能力提升。'
-  const now = s.segments.at(-1),
-    then = old.segments.find((c) => c.id === s.target.segment)
+  const now = s.target.mode === 'chapter' ? { from: 0, to: s.talkEnd ?? s.duration,
+    text: s.segments.map(t => t.text).join(' ').trim() } : s.segments.at(-1),
+    then = comparisonClip(old, s.target)
   if (!then || !now || !now.text || !then.text) return '记录不足，暂不能判断是否改进。'
   if (now.kind === 'qa') {
     const type = now.judgment?.status
@@ -134,6 +137,7 @@ export async function report({
     repairingMedia = false,
     selection = 0,
     holdUntil = 0,
+    conversation = false,
     focusKey = ''
   const state = {
     destroy() {
@@ -171,8 +175,10 @@ export async function report({
       .sort((a, b) => Number(issueKey(b) === focusKey) - Number(issueKey(a) === focusKey))
   const activeSection = () => clips()[index] || clips()[0]
   const selected = () => s.segments.find((t) => t.id === activeSection()?.ids[selection]) || s.segments[0]
-  const original = previous?.segments.find((t) => t.id === s.target?.segment)
-  const mainSec = () => s.segments.find((t) => t.kind === 'qa') || s.segments[0]
+  const original = comparisonClip(previous, s.target)
+  const mainSec = () => s.target?.mode === 'chapter'
+    ? { from: 0, to: s.talkEnd ?? s.duration, text: s.segments.map(t => t.text).join(' ') }
+    : s.segments.find((t) => t.kind === 'qa') || s.segments[0]
   const audited = latestById(project, s.version)?.audit
   const mode = s.settings.mode
   async function persist() {
@@ -312,7 +318,9 @@ export async function report({
       </div>
     </article>
     <div class="review-inspector">
-      <article class="catalog"><h3>章节与问答目录</h3><div class="catalog-list">${clips()
+      <article class="catalog"><div class="line between wrap"><h3>章节与问答目录</h3>
+        ${qa.length ? btn('toggle-transcript', conversation ? '章节目录' : '逐轮对话', 'link') : ''}</div>
+        <div id="clip-list" class="catalog-list" ${conversation ? 'hidden' : ''}>${clips()
         .map((c, i) =>
           btn(
             'locate',
@@ -321,7 +329,13 @@ export async function report({
             i,
           ),
         )
-        .join('')}</div></article>
+        .join('')}</div>
+        <div id="dialogue-list" ${conversation ? '' : 'hidden'}>${qa.map(t => {
+          const replies = s.cues.filter(c => c.segment === t.id)
+          return btn('locate-id', `<small>评委 · ${clock(t.from)}</small>${esc(t.q)}`, 'bubble', t.id) +
+            (replies.map(c => btn('play-line', `<small>${esc(c.who || '答辩人')} · ${clock(c.at)}</small>${esc(c.text)}`,
+              'bubble speaker', s.cues.indexOf(c))).join('') || '<small>未记录到回答</small>')
+        }).join('')}</div></article>
       <article id="assessment"></article>
     </div>
     ${
@@ -347,6 +361,7 @@ export async function report({
       framing: '人体关键点不完整，回看是否坐得过近、过远或出画',
       unclear: '未稳定检测到人物，可能出画、遮挡或光线不足',
     }
+    const transfers = handoffs(s)
     const visual =
       mode === 'text'
         ? '文字练习未采集画面，因此不包含画面分析。'
@@ -405,6 +420,12 @@ export async function report({
               .join('')}`
           : ''
       }
+      ${transfers.length ? `<h3>交接回看</h3>
+      <p>用最后一次检测到的发声估计等待时长。同期姿态来自会后画面检查，仅辅助回看。</p>
+      ${transfers.map(e => btn('seek', esc([clock(e.at),e.event,e.source,
+        e.waitMs == null ? '' : '约 ' + (e.waitMs/1000).toFixed(1) + ' 秒',
+        ...e.visual.map(k => visualLabels[k] || '检查画面')].filter(Boolean).join(' · ')),
+        'cue',e.lastVoice ?? e.at)).join('')}` : ''}
       <h3>画面与覆盖范围</h3><p>${esc(visual)}</p>
       ${(screen?.ranges || []).map((x) => btn('seek', clock(x.from) + '–' + clock(x.to) + '　' + (visualLabels[x.kind] || '画面需要人工回看'), 'cue', x.from)).join('')}
       ${screen?.pose && screen.ranges?.length === 0 ? '<p class="vision-clear">未发现持续五秒以上的目标姿态片段。这不等于表现评价，短暂动作仍需结合完整录像判断。</p>' : ''}
@@ -484,11 +505,11 @@ export async function report({
       if (play) el.play().catch(() => toast('请点击播放器中的播放键继续。'))
     }
   }
-  function jump(ms, end = null, id = null) {
+  function jump(ms, end = null, id = null, context = true) {
     const parts = clips()
     let i = parts.findIndex((c) => ms >= c.from && ms < c.to && (!id || c.ids.includes(id)))
     if (i < 0 && id) i = parts.findIndex((c) => c.ids.includes(id))
-    selectClip(i < 0 ? index : i, !!url, url ? Math.max(0, ms - 1500) : ms, end)
+    selectClip(i < 0 ? index : i, !!url, url && context ? Math.max(0, ms - 1500) : ms, end)
     if (id && activeSection()?.ids.includes(id)) {
       selection = activeSection().ids.indexOf(id)
       detail()
@@ -516,14 +537,17 @@ export async function report({
         }
     const chain = qa ? s.segments.filter((x) => x.main === t.main) : []
     const peer = qa ? s.segments.find((x) => x.id === (t.item.talkId || finding?.related)) : null
-    const cues = s.cues.filter((x) => x.segment === t.id)
+    const cues = clipCues(s, clip).filter(x => x.segment === t.id)
     const trace = t.item?.case,
       following = nextClip(trace)
     const qOrigin = qa ? (t.parent ? '追加追问' : t.item.origin || t.item.tag) : '汇报'
     $('assessment').innerHTML = `<div class="line between wrap"><b>${esc(qOrigin)}　${clock(clip.from)}</b>
     ${btn('correct', '校对发言与成员', 'link')}</div>
     ${clip.ids.length > 1 ? `<select id="merged-parts" aria-label="合并片段内选择">${clip.ids.map((id, i) => opt(i, s.segments.find((x) => x.id === id).title, selection)).join('')}</select>` : ''}
-    <h3>${esc(t.title)}</h3>
+    <h3>${esc(clip.name)}</h3>
+    <div class="clip-budget"><b>本段 ${((clip.to-clip.from)/1000).toFixed(1)} 秒</b>
+      ${clip.goalMs ? tag('目标 ' + +(clip.goalMs/1000).toFixed(1) + ' 秒', clip.to-clip.from > clip.goalMs ? 'amber' : 'emerald') : ''}
+      ${!qa ? `<small>第 ${chapterRange(s,clip).pages.map(p => p+1).join(' → ')} 页 · ${issues().filter(f => clip.ids.includes(f.id)).length} 条关联提示</small>` : ''}</div>
     ${t.unanswered ? '<small>结束前已提问，未提交作答。</small>' : ''}
     ${qa ? `<small>提问原因　${esc(t.reason || '核对项目陈述')}</small>` : ''}
     <div class="comparison">
@@ -693,6 +717,7 @@ export async function report({
     modal(
       '编辑复盘分段',
       `<label>片段名称<input name="name" value="${esc(c.name)}" required maxlength="300"></label>
+    ${c.kind === 'talk' ? `<label>重讲目标（秒，可留空）<input name="goal" type="number" min="0.1" max="7200" step="0.1" value="${c.goalMs ? +(c.goalMs/1000).toFixed(1) : ''}"></label>` : ''}
     <small>${clock(c.from)} 至 ${clock(c.to)}，只调整回看目录，原始录像和事件不变。</small>
     <label>操作<select name="how" id="edit-type"><option value="name">仅改名</option>
     <option value="split">拆成两段</option>
@@ -702,6 +727,7 @@ export async function report({
       async (a) => {
         const copy = structuredClone(items)
         copy[index].name = a.name.trim()
+        copy[index].goalMs = Math.round(Number(a.goal || 0)*1000)
         const where = +a.where
         if (a.how === 'split') s.chapters = splitAt(copy, index, where)
         else if (a.how === 'merge') s.chapters = mergeAt(copy, index)
@@ -710,13 +736,15 @@ export async function report({
           index = 0
         } else {
           if (a.how === 'border') {
-            if (where <= c.from || where >= edge.to) throw Error('请保留足够的回看时间。')
+            if (where < c.from + 200 || where > edge.to - 200) throw Error('请保留足够的回看时间。')
             copy[index].to = where
             copy[index + 1].from = where
           }
           s.chapters = copy
         }
+        if (s.chapters) s.chapters = indexClips(s, s.chapters)
         selection = 0
+        anchor = clips()[index].from
         await persist()
         draw()
       },
@@ -745,8 +773,9 @@ export async function report({
       segment: t.id,
       item: t.item,
       question: q,
-      page: t.page,
-      goal: f?.title || t.title,
+      page: qa ? t.page : chapterRange(s,activeSection()).pages[0],
+      range: qa ? undefined : chapterRange(s,activeSection()),
+      goal: qa ? f?.title || t.title : activeSection().name,
       action: f?.action || t.judgment?.action || '只练习这一部分，保留原始记录。',
     })
   }
@@ -803,6 +832,17 @@ export async function report({
         goal: '完整再练',
         action: '使用项目当前材料。上次已解释的问题降低优先级。',
       }),
+    'toggle-transcript': () => {
+      conversation = !conversation
+      $('clip-list').hidden = conversation
+      $('dialogue-list').hidden = !conversation
+      main.querySelector('[data-op="toggle-transcript"]').textContent = conversation ? '章节目录' : '逐轮对话'
+    },
+    'play-line': i => {
+      const c = s.cues[+i]
+      const t = s.segments.find(t => t.id === c?.segment)
+      if (t) jump(c.at, t.to, t.id, false)
+    },
     'retry-piece': () => retry(false),
     'retry-variant': () => retry(true),
     locate: (i) => selectClip(+i),

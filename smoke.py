@@ -169,8 +169,17 @@ def run(browser, base):
     op("end-talk")
     t.wait_for_selector("#question")
     assert "85%" in t.inner_text("#question")
+    t.fill("#manual-answer", "草稿")
+    op("projector")
+    assert t.locator(".onair.projector").count() == 1
+    op("projector")
     op("magnify")
+    op("next")
     assert t.locator(".magnified").count() == 1
+    op("magnify")
+    assert t.input_value("#manual-answer") == "草稿"
+    op("magnify")
+    assert t.input_value("#page-select") == "0"
     op("magnify")
     answer("来源是一篇论文，我们自己测的是95%。")
     assert "同一组" in t.inner_text("#question")
@@ -187,8 +196,13 @@ def run(browser, base):
     assert "材料待补" in t.inner_text(".judgment")
     history = finished_sessions()
     assert len(history) == 1 and history[0]["confirmed"] and history[0]["count"] >= 1
-    assert len(history[0]["pages"]) == 3
+    assert [p["page"] for p in history[0]["pages"]] == [0, 1, 0, 1, 0]
     assert t.locator(".chapter").count() == 6
+    op("toggle-transcript")
+    assert "数据集不能直接比较" in t.inner_text("#dialogue-list")
+    t.locator("#dialogue-list .speaker").last.click()
+    assert "数据集不能直接比较" in t.inner_text("#assessment")
+    op("toggle-transcript")
     t.locator(".chapter").nth(1).click()
     t.wait_for_function("document.getElementById('page-status').textContent.includes('幻灯片 2')")
     assert (
@@ -200,6 +214,7 @@ def run(browser, base):
     )
     t.locator(".chapter").first.click()
     op("change-section")
+    t.fill("input[name=goal]", "45")
     t.select_option("#edit-type", "split")
     done()
     t.wait_for_function("document.querySelectorAll('.chapter').length===7")
@@ -209,6 +224,7 @@ def run(browser, base):
     t.wait_for_function("document.querySelectorAll('.chapter').length===6")
     fit()
     op("retry-piece")
+    assert "45 秒" in t.inner_text(".prior")
     op("previous")
     t.wait_for_function("document.querySelector('#previous-take')?.readyState>0")
     assert "85%" in t.inner_text("#prior-media")
@@ -243,6 +259,9 @@ def run(browser, base):
     assert "比较限制" in t.inner_text(".compare-takes")
     assert len(finished_sessions()) == 3
     t.locator("[data-key=home]").click()
+    assert "2 场" in t.inner_text(".question-history")
+    t.locator(".history-topic > summary").first.click()
+    assert "数据集不同" in t.inner_text(".history-topic[open]")
     upload(
         "more-files", {"name": "新版.pptx", "mimeType": "application/octet-stream", "buffer": b"broken"}
     )
@@ -337,6 +356,23 @@ def run(browser, base):
         x.get("judgment", {}).get("status") == "resolved"
         for x in max(finished_sessions(), key=lambda s: s["created"])["segments"]
     )
+    op("all-takes")
+    topics = t.locator(".history-topic")
+    count = topics.count()
+    assert count >= 2
+    topics.first.locator("summary").click()
+    topics.first.locator('[data-op="link-topic"]').first.click()
+    t.select_option("select[name=topic]", "0")
+    done()
+    assert topics.count() == count - 1
+    t.reload()
+    t.wait_for_selector(".history-topic")
+    assert topics.count() == count - 1
+    topics.first.locator("summary").click()
+    topics.first.locator('[data-op="unlink-topic"]').first.click()
+    t.wait_for_function("n => document.querySelectorAll('.history-topic').length === n", arg=count)
+    t.click("#navigation [data-key=records]")
+    t.locator(".retest-board + article [data-op=open-record]").first.click()
     op("remove-take")
     done()
     t.wait_for_selector("[data-op=open-record]")
@@ -445,8 +481,8 @@ def text_review_run(browser, base):
         context.close()
 
 
-def remote_run(browser, base):
-    context = browser.new_context(viewport={"width": 1366, "height": 900})
+def remote_run(browser, base, video=False):
+    context = browser.new_context(viewport={"width": 1366, "height": 900}, permissions=["camera", "microphone"])
     mobile_context = browser.new_context(viewport={"width": 375, "height": 812}, ignore_https_errors=True)
     errors = []
     try:
@@ -467,8 +503,13 @@ def remote_run(browser, base):
         desktop.click("#outline-form button.primary")
         desktop.locator("[data-op=direct]:visible").first.click()
         desktop.wait_for_selector("#capture-mode")
-        desktop.select_option("#capture-mode", "text")
+        desktop.select_option("#capture-mode", "video" if video else "text")
         desktop.click("#more-settings > summary")
+        if video:
+            desktop.click("#test-device")
+            desktop.wait_for_function("document.querySelector('#device-info')?.textContent.includes('就绪')")
+            desktop.uncheck("#transcribe")
+            desktop.uncheck("#screening")
         if desktop.locator("#read-q").is_checked():
             desktop.uncheck("#read-q")
         desktop.select_option("#people", "2")
@@ -511,6 +552,17 @@ def remote_run(browser, base):
         first_time = mobile.inner_text("#remaining")
         assert first_time == "04:00" or first_time.startswith("03:"), first_time
         mobile.wait_for_function("t => document.querySelector('#remaining').textContent !== t", arg=first_time)
+        if video:
+            desktop.fill("#manual-answer", "切换时保留这句")
+            mobile.click("#view")
+            desktop.wait_for_selector("#speaker-view #self:visible")
+            mobile.wait_for_function("document.querySelector('#view').textContent.includes('演示视角')")
+            mobile.click("#view")
+            desktop.wait_for_selector(".stage-material:visible")
+            assert desktop.input_value("#manual-answer") == "切换时保留这句"
+            desktop.fill("#manual-answer", "")
+        else:
+            assert not mobile.is_visible("#view")
         mobile.locator("#speakers button").last.click()
         desktop.wait_for_function("document.querySelector('#speaker').value === '2'")
         mobile.locator("#next").click()
@@ -628,6 +680,7 @@ if __name__ == "__main__":
                             server, "lan_addresses", return_value=["127.0.0.1"]
                         ):
                             remote_run(browser, base)
+                            remote_run(browser, base, video=True)
                     finally:
                         phone.shutdown()
             finally:

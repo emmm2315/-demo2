@@ -164,8 +164,22 @@ def test_flow(browser, base):
                 t.screenshot(path=str(Path(os.environ["DAL_FLOW_SCREEN"]) / "thinking.png"))
             release_slow.set()
             wait_question("如何保证对照实验的条件一致？")
+            # Fail only the first final commit. Re-saving must retain the same session.
+            t.evaluate('''() => {
+              const put = IDBObjectStore.prototype.put
+              IDBObjectStore.prototype.put = function(value, ...rest) {
+                const result = put.call(this, value, ...rest)
+                if (this.name === 'sessions' && value.confirmed) {
+                  IDBObjectStore.prototype.put = put
+                  this.transaction.abort()
+                }
+                return result
+              }
+            }''')
             speak(1100)
+            t.click('[data-op="retry-save"]', timeout=18000)
             t.wait_for_selector("#assessment", timeout=18000)
+            assert t.evaluate("async () => (await (await import('./library.mjs')).list('sessions')).length") == 1
             history = t.evaluate("async () => (await (await import('./library.mjs')).list('sessions'))[0]")
             assert history["confirmed"] and not history["partial"]
             assert len(calls) == 5 and requests.count("tts") == 2
@@ -173,7 +187,7 @@ def test_flow(browser, base):
             assert history["segments"][2]["parent"] == history["segments"][1]["id"]
             events = [e["event"] for e in history["journal"]]
             assert events.count("自动提交回答") == 2 and events.count("自动结束汇报") == 1
-            assert events.count("自动结束并复盘") == 1
+            assert events.count("自动结束并复盘") == 1 and events.count("交接检查") >= 3
             assert "迟到的旧结果" not in json.dumps(history, ensure_ascii=False)
             assert "隐藏的内部判断" in t.text_content("#turn-journal")
             assert not errors, errors

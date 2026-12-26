@@ -1,3 +1,4 @@
+import { questionHistory } from './practice.mjs'
 import { modelLabel, evidenceChoices, retestOutcome } from './coaching.mjs'
 import {
   $,
@@ -41,6 +42,7 @@ import { openWatch, viewOrigin, makeCaseQuestion, markPracticed } from './watch-
 import { excerpts, makeBank, mergeModelQuestions } from './evidence.mjs'
 import { openAudit, assignAudit, readAudit } from './audit-ui.mjs'
 import {
+  similar, statusTitle,
   scenarios,
   projectSummary,
   timingSuggestion,
@@ -724,6 +726,69 @@ function hasAccess() {
   }
   return true
 }
+const historyGroups = () => questionHistory(sessions, project.id, project.questionLinks)
+
+function historyBoard() {
+  const groups = historyGroups()
+  if (!groups.length) return ''
+  const rows = groups.map(g => {
+    const last = g.entries.at(-1)
+    const first = g.entries[0]
+    const dateRange = date(first.s.created) + (first.s !== last.s ? ' → ' + date(last.s.created) : '')
+    return `<details class="history-topic"><summary><b>${esc(first.t.q)}</b>
+      <small>${g.scenes.size} 场 · ${g.entries.length} 次问答 · ${esc(dateRange)}</small></summary>
+      ${g.entries.map(({s,t,id,root}) => {
+        const result = s.target?.retest ? retestOutcome(s, sessions.find(x => x.id === s.target.sid)) : null
+        const label = result ? (current().id !== s.version ? '旧版复测 · ' : '') + result.label :
+          t.unanswered ? '未作答' : s.flags?.[t.id] || statusTitle(t.judgment?.status)
+        const ref = s.target?.evidence || t.item?.ref
+        return `<div class="history-turn">
+          <small>V${s.versionNumber} · ${esc(date(s.created))} · ${clock(t.from)} · ${esc(label)}</small>
+          <b>${t.parent ? '追问 · ' : ''}${esc(t.q)}</b>
+          <p>${esc(t.text || '没有可读转写')}</p>
+          ${ref?.quote ? `<small>当时依据 · ${esc([ref.file, ref.loc, ref.quote].filter(Boolean).join(' · '))}</small>` : ''}
+          ${s.confirmation?.note ? `<small>当时核验 · ${esc(s.confirmation.note)}</small>` : ''}
+          <div class="line wrap">${btn('go-to-question','回看原答','link',id)}
+          ${!t.unanswered ? btn('retest','复测这道题','link',id) : ''}
+          ${id === root && groups.length > 1 ? btn('link-topic','关联合并','link',root) : ''}
+          ${id === root && g.roots.size > 1 ? btn('unlink-topic','单独归档','link',root) : ''}</div>
+        </div>`
+      }).join('')}</details>`
+  })
+  return `<article class="question-history"><div class="line between wrap"><h2>问题轨迹</h2>
+    <small>${groups.length} 个主题 · 按最近练习排序</small></div>
+    <p>展开查看历次回答与依据。追问和重答跟随原题，手动归类不改变核验结果。</p>
+    ${rows.slice(0,3).join('')}${rows.length > 3 ? `<details><summary>其余 ${rows.length-3} 个主题</summary>${rows.slice(3).join('')}</details>` : ''}</article>`
+}
+
+async function assignTopic(roots, key) {
+  const latest = await get('projects', project.id)
+  if (!latest || latest.id !== project.id) throw Error('请重新打开项目。')
+  latest.questionLinks ??= {}
+  for (const root of roots) latest.questionLinks[root] = key
+  await put('projects', latest)
+  project.questionLinks = latest.questionLinks
+  render(false)
+  toast('已更新问题归类，原始记录和核验结果不变。')
+}
+
+function linkTopic(root) {
+  const groups = historyGroups()
+  const group = groups.find(g => g.roots.has(root))
+  if (!group) return
+  const a = group.entries[0].t
+  const ranked = groups.filter(g => g !== group).map(g => {
+    const b = g.entries[0].t
+    const sameSource = a.item?.ref?.quote && a.item.ref.quote === b.item?.ref?.quote
+    return { g, score: similar(a.q,b.q) + (sameSource ? 1 : 0) }
+  }).sort((a,b) => b.score-a.score)
+  modal('合并问题轨迹', `<p>${esc(a.q)}</p><label>选择同一质疑的另一种问法（按出处、措辞相似度排序）
+    <select name="topic" required><option value="">请选择</option>${ranked.map(({g},i) =>
+      `<option value="${i}">${esc(g.entries[0].t.q)} · ${g.scenes.size} 场</option>`).join('')}</select></label>
+    <small>两组记录会一起展示，可通过单独归档拆开。不会自动确认整改。</small>`,
+    ({topic}) => assignTopic([...group.roots,...ranked[+topic].g.roots], uid()), '确认合并')
+}
+
 function retestBoard() {
   const open = queueFor(sessions, current().id, docs)
   const passed = sessions.filter((s) => s.confirmed && s.target?.retest && s.version === current().id &&
@@ -844,7 +909,7 @@ function home() {
    <div class="prep-list">${preparation.map(([key, ico, title, note]) => `<button type="button" class="prep-item" data-op="part" data-key="${key}"><span class="prep-item-icon">${icon(ico)}</span><span class="grow"><b>${title}</b><small>${note}</small></span>${icon('right')}</button>`).join('')}</div>
   </article>
  </div>
- ${retestBoard()}
+ ${retestBoard()}${historyBoard()}
  <article class="home-records"><div class="line between card-head-row"><div><small class="section-label">持续进步</small><h2>最近答辩</h2></div>${btn('nav', '全部记录', 'link', 'records')}</div>
   ${past ? sessionRow(past) : `<div class="record-empty">${icon('time')}<div><b>第一场复盘会出现在这里</b><p>完成答辩后，可回到原话、对应材料和每一个追问。</p></div></div>`}
  </article><div id="import-status" role="status"></div>`
@@ -958,7 +1023,7 @@ function growthBoard(prog) {
 function records() {
   const prog = projectProgress(sessions, bank(), current().id)
   main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)}</small><h1>答辩记录</h1></div>${primaryAction()}</div>
-  ${growthBoard(prog)}${retestBoard()}<article>${sessions.map(sessionRow).join('') || `<div class="record-empty">${icon('time')}<div><b>还没有已结束的答辩</b><p>确认结束后，本场的时间轴、逐句原话和报告会保存在这里。</p></div></div>`}</article>
+  ${growthBoard(prog)}${historyBoard()}${retestBoard()}<article>${sessions.map(sessionRow).join('') || `<div class="record-empty">${icon('time')}<div><b>还没有已结束的答辩</b><p>确认结束后，本场的时间轴、逐句原话和报告会保存在这里。</p></div></div>`}</article>
   <small>按浏览器隔离，手动删除前保留。删除场次将清理会话录像与转写，已固定的项目文件仍会保留。</small>`
 }
 async function openRecord(id) {
@@ -1681,6 +1746,8 @@ Object.assign(actions, {
     updateTiming()
     toast(plan.reason)
   },
+  'link-topic': linkTopic,
+  'unlink-topic': root => assignTopic([root], uid()),
   retest: startRetest,
   'retest-all': () => {
     filter = 'focus'

@@ -36,6 +36,7 @@
     .navigation { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
     .navigation button { min-height: 76px; font-size: 20px; }
     .navigation .next { color: #fff; background: #3563d9; }
+    #view { width: 100%; margin-top: 12px; background: #edf2ff; color: #2145a3; }
     #demo { width: 100%; margin-top: 12px; min-height: 62px; color: #174d38; background: #dcf5e8; font-size: 17px; }
     #advance { width: 100%; margin-top: 12px; min-height: 62px; background: #1d3477; color: white; font-size: 19px; }
     #outline.question { list-style: none; padding: 0; font-size: 22px; line-height: 1.5; font-weight: 600; }
@@ -65,6 +66,7 @@
     <button id="prev" type="button" disabled>上一页</button>
     <button id="next" class="next" type="button" disabled>下一页</button>
   </div>
+  <button id="view" type="button" hidden disabled>视频视角</button>
   <button id="demo" type="button" disabled>标记演示开始</button>
   <button id="advance" type="button" disabled>进入问答</button>
   <p id="message" role="alert"></p>
@@ -81,7 +83,7 @@
     byId("message").textContent = text;
     byId("connection").textContent = "连接不可用";
     byId("connection").className = "error";
-    ["prev", "next", "demo", "advance"].forEach(id => { byId(id).disabled = true; });
+    ["prev", "next", "demo", "advance", "view"].forEach(id => { byId(id).disabled = true; });
     byId("speakers").querySelectorAll("button").forEach(button => { button.disabled = true; });
   }
 
@@ -151,6 +153,10 @@
     const canNavigate = ["talk", "asking", "answer", "ready-to-end"].includes(state.phase);
     byId("prev").disabled = !canNavigate || page <= 1;
     byId("next").disabled = !canNavigate || !page || page >= total;
+    const view = byId("view");
+    view.disabled = view.hidden = !state.viewpoint;
+    view.dataset.target = state.viewpoint === "video" ? "presentation" : "video";
+    view.textContent = state.viewpoint === "video" ? "切到演示视角" : "切到视频视角";
     byId("demo").disabled = state.phase !== "talk" || !page || !total;
     turnId = state.turn_id || "";
     turnAction = state.phase === "talk" ? "end_talk" : state.phase === "answer" ? "reply" : "";
@@ -219,6 +225,7 @@
     byId("advance").disabled = true;
     sendCommand(turnAction, turnId);
   });
+  byId("view").addEventListener("click", () => sendCommand("view", byId("view").dataset.target));
   byId("prev").addEventListener("click", () => sendCommand("prev"));
   byId("next").addEventListener("click", () => sendCommand("next"));
   byId("demo").addEventListener("click", () => sendCommand("demo_toggle", demoActive ? "end" : "start"));

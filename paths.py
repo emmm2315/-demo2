@@ -14,7 +14,7 @@ APP_VERSION = json.loads((APP_ROOT / "package.json").read_text(encoding="utf-8")
 # benchmarks and development scripts out of distributed packages.
 STATIC_ASSETS = (
     "index.html", "app.js", "brief.mjs", "library.mjs", "capture.mjs", "logic.mjs", "coaching.mjs",
-    "live.mjs", "turns.mjs", "review.mjs", "ui.mjs", "pcm.js", "studio.css", "evidence.mjs",
+    "practice.mjs", "live.mjs", "turns.mjs", "review.mjs", "ui.mjs", "pcm.js", "studio.css", "evidence.mjs",
     "audit.mjs", "audit-ui.mjs", "watch.mjs", "watch-ui.mjs", "style.css",
 )
 RUNTIME_FILES = STATIC_ASSETS + (

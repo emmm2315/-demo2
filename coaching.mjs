@@ -38,13 +38,30 @@ export function turnLog(s, full = false) {
     } : {}),
   }))
 }
+// Wall-clock speech activity is approximate. Camera intervals are retrospective
+// annotations only, never signals that can independently advance a turn.
+export function handoffs(s) {
+  const rows = []
+  const checks = new Map()
+  for (const e of s.journal || []) {
+    if (e.event === '交接检查') checks.set(e.segment, e)
+    if (!['自动结束汇报','自动提交回答','手动交接'].includes(e.event)) continue
+    const check = e.event === '手动交接' ? null : checks.get(e.segment)
+    const lastVoice = check ? Math.max(0, check.at - check.ms) : null
+    const visual = (s.visual?.ranges || []).filter(r => r.from <= e.at && r.to >= (lastVoice ?? e.at))
+    rows.push({ segment: e.segment, at: e.at, event: e.event, source: e.model || '手动',
+      lastVoice, waitMs: lastVoice == null ? null : e.at-lastVoice, visual: visual.map(r => r.kind) })
+  }
+  return rows
+}
+
 export function exportLog(s) {
   return {
     format: 'dal-session-v1', session: s.id, version: s.versionNumber, revision: s.revision,
     created: s.created, endedAt: s.endedAt, judge: s.judge, analyst: s.analyst,
     autoAdvance: !!s.settings?.autoAdvance, speechEngine: s.settings?.speechEngine,
     baseline: s.target?.sid, previousSegment: s.target?.segment, evidence: citation(s.target?.evidence),
-    turns: turnLog(s, true), events: s.journal || [],
+    turns: turnLog(s, true), handoffs: handoffs(s), events: s.journal || [],
     coverage: s.analysis?.coverage, retest: s.analysis?.retest, confirmation: s.confirmation, findings: s.analysis?.findings || [],
     utterances: (s.cues || []).map(({ segment, at, to, who, source, text, conf }) => ({ segment, at, to, who, source, text, conf })),
     pageChanges: s.pages, speakerChanges: s.speakers, partial: !!s.partial,

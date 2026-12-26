@@ -251,7 +251,18 @@ def run(browser, base, clips):
     t.evaluate("names => window.__loadClips(names)", list(clips.keys()))
     t.wait_for_function("Object.keys(window.__clips).length === 4")
 
-    # From the first word of the talk to the third answer, hands off the UI.
+    t.wait_for_function("document.querySelector('#self')?.videoWidth > 0")
+    t.evaluate("window.__beforeSwitch = document.querySelector('#self').srcObject")
+    t.click('[data-op="projector"]')
+    t.click("#view-switch")
+    t.wait_for_selector("#speaker-view #self:visible")
+    assert not t.is_visible(".stage-material")
+    assert t.locator("#self").bounding_box()["width"] > 400
+    t.keyboard.press("v")
+    assert t.is_visible(".stage-material") and not t.is_visible("#speaker-view")
+    assert t.evaluate("document.querySelector('#self').srcObject === window.__beforeSwitch")
+    t.click('[data-op="projector"]')
+    # Leave capture running throughout presentation and question changes.
     assert not t.locator("#live-transcript-text").count()
     t.evaluate("() => window.__speakClip('talk')")
     try:
@@ -267,10 +278,19 @@ def run(browser, base, clips):
         assert not t.locator("#live-transcript-text, #tts-wave, #live-asr-state").count()
         assert "本机日志" not in t.inner_text("#theater")
         assert not t.locator(".stage-material").is_visible()
+        if name == "a1":
+            t.click("#view-switch")
+            t.wait_for_selector("#speaker-view #self:visible")
+            assert t.text_content("#question") == old_q
+            t.keyboard.press("Escape")
+            assert not t.is_visible("#speaker-view")
+            t.click("#view-switch")
         t.evaluate("n => window.__speakClip(n)", name)
         if name == "a1":
             t.evaluate("() => window.__dropCamera()")
             t.wait_for_selector("#video-note:visible")
+            assert not t.is_visible("#view-switch") and not t.is_visible("#speaker-view")
+            assert t.is_visible("#question")
         t.wait_for_function(
             "(prev) => (document.querySelector('#reply') && document.querySelector('#question')?.textContent !== prev) || document.querySelector('#assessment')",
             arg=old_q,

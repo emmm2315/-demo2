@@ -643,6 +643,7 @@ REMOTE_STATE_FIELDS = {
     "phase",
     "remaining_sec",
     "demo_active",
+    "viewpoint",
     "turn_id",
     "question",
 }
@@ -908,8 +909,10 @@ class Handler(BaseHTTPRequestHandler):
                         session["updated"] = time.monotonic()
                         return self.reply({"ok": True})
                     action = payload.get("action")
-                    if action not in ("prev", "next", "speaker", "demo_toggle", "end_talk", "reply"):
+                    if action not in ("prev", "next", "speaker", "demo_toggle", "end_talk", "reply", "view"):
                         return self.reply({"error": "遥控指令无效"}, 400)
+                    if action == "view" and (not session["state"].get("viewpoint") or payload.get("value") not in ("presentation", "video")):
+                        return self.reply({"error": "当前无法切换视角。"}, 409)
                     if action in ("end_talk", "reply"):
                         required = "talk" if action == "end_talk" else "answer"
                         state = session["state"]

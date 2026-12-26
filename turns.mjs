@@ -21,6 +21,7 @@ export function checkPause({ phase, tail, quietMs, spokenMs, elapsedMs, lastPage
   const ending = words.replace(/[嗯呃额啊]+$/, '')
   const explicit = talk ? closing.test(ending) || finalTalk.test(ending) : answered.test(ending) || finalAnswer.test(ending)
   if (explicit) return quietMs >= 700 ? 'explicit' : 'hold'
+  if (/(?:让我|容我|我再|我先|我需要)?(?:想一想|想想|思考一下|想一下|查一下|看一下资料|找一下数据|稍等一下|稍等|请稍候|等一下|还没说完|还没讲完)(?:啊|吧|谢谢)?$/.test(words)) return 'hold'
   if (unfinished.test(words) || /[，、,：:…]\s*$/.test(tail)) return 'hold'
   if (talk) {
     if (words.length < 12 || spokenMs < 2000) return 'hold'
