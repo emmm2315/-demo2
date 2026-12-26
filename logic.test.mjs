@@ -294,6 +294,82 @@ test('stats reports fast, steady and slow segment pace from voice samples', () =
   assert.deepEqual(stats({ ...mixed, settings: { mode: 'text' } }).paceAlerts, [])
 })
 
+test('projectProgress traces confirmed rehearsals and objective bank coverage', async () => {
+  const { projectProgress, stats } = await import('./logic.mjs')
+  const makeSession = (created, duration, segments) => ({
+    created,
+    confirmed: true,
+    segments: [
+      { id: 'talk-' + created, kind: 'talk', text: '稳定语速', from: 0, to: duration },
+      ...segments,
+    ],
+    cues: [],
+    voice: [],
+    speakers: [],
+    pages: [],
+    settings: { people: 1, talk: 5 },
+  })
+  const first = makeSession(20, 300000, [
+    { kind: 'qa', item: { key: 'q2' }, judgment: { status: 'project' } },
+    { kind: 'qa', item: { key: 'q3' }, judgment: { status: 'project' } },
+  ])
+  const latest = makeSession(30, 240000, [
+    { kind: 'qa', item: { key: 'q2' }, judgment: { status: 'resolved' } },
+  ])
+  const unconfirmed = makeSession(10, 60000, [
+    { kind: 'qa', item: { key: 'q4' }, judgment: { status: 'project' } },
+  ])
+  unconfirmed.confirmed = false
+  const bank = [
+    { key: 'q1', reviewState: '已掌握' },
+    { key: 'q2' },
+    { key: 'q3' },
+    { key: 'q4' },
+    { key: 'removed', removed: true, reviewState: '已掌握' },
+  ]
+  const prog = projectProgress([latest, unconfirmed, first], bank)
+  assert.equal(prog.completedCount, 2)
+  assert.deepEqual(prog.pendingMaterialTrend, [
+    { label: '第1场', count: 2 },
+    { label: '第2场', count: 0 },
+  ])
+  assert.deepEqual(prog.timingTrend, [
+    { label: '第1场', actualSec: 300, targetSec: 300, deltaSec: 0 },
+    { label: '第2场', actualSec: 240, targetSec: 300, deltaSec: -60 },
+  ])
+  assert.deepEqual(prog.speechTrend, [first, latest].map((s, i) => ({
+    label: '第' + (i + 1) + '场',
+    speed: stats(s).speed,
+    fillerRate: stats(s).fillerRate ? Number(stats(s).fillerRate) : null,
+    clarity: stats(s).clarity,
+  })))
+  assert.deepEqual(prog.bankCoverage, {
+    total: 4,
+    resolved: 2,
+    pending: 1,
+    unpracticed: 1,
+    pct: 50,
+  })
+})
+
+test('progress uses current question state and excludes partial or targeted takes from full timing', async () => {
+  const { projectProgress } = await import('./logic.mjs')
+  const make = (created, status, extra = {}) => ({
+    ...acousticState([
+      { id: 'talk', kind: 'talk', from: 0, to: 120000 },
+      { id: 'answer', kind: 'qa', item: { key: 'a' }, judgment: { status } },
+    ], []),
+    confirmed: true, created, version: 'v2', ...extra,
+  })
+  const attempts = [make(2, 'project', { target: { mode: 'answer' } }), make(1, 'resolved')]
+  const current = projectProgress(attempts, [{ key: 'a' }], 'v2')
+  assert.equal(current.bankCoverage.pending, 1)
+  assert.equal(current.timingTrend.length, 1)
+  assert.equal(projectProgress([make(1, 'resolved')], [{ key: 'a' }], 'v3').bankCoverage.resolved, 0)
+  assert.equal(projectProgress(attempts, [{ key: 'a', reviewState: '已掌握', reviewVersion: 'v2' }], 'v2').bankCoverage.resolved, 1)
+  assert.deepEqual(projectProgress([make(1, 'resolved', { partial: true }), make(2, 'project', { target: { mode: 'chapter' } })]).timingTrend, [])
+})
+
 test('same-slide discrepancy retains both sources, and an unverified result needs evidence', () => {
   const deck = { id: 'ppt', name: '实验.pptx', pages: [{ text: '实测准确率为90％。', loc: '幻灯片 1' }] }
   const talk = { id: 'intro', kind: 'talk', text: '准确率达到99%。', page: 0, from: 0, to: 4000 }

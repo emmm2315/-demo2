@@ -838,3 +838,48 @@ export function queueFor(sessions, version, docs) {
   }
   return issues.sort((a, b) => Number(a.changed) - Number(b.changed) || b.count - a.count)
 }
+export function projectProgress(sessions, bank = [], version) {
+  const confirmed = (sessions || []).filter((s) => s.confirmed).sort((a, b) => a.created - b.created)
+  const pendingMaterialTrend = []
+  const timingTrend = []
+  const speechTrend = []
+  confirmed.forEach((s, i) => {
+    const m = stats(s)
+    const label = '第' + (i + 1) + '场'
+    pendingMaterialTrend.push({
+      label,
+      count: s.segments.filter((c) => c.kind === 'qa' && finalStatus(s, c) === 'project').length,
+    })
+    if (!s.partial && (!s.target || s.target.mode === 'full') && s.segments.some((c) => c.kind === 'talk')) {
+      const actualSec = Math.round(m.total / 1000)
+      const targetSec = (s.settings?.talk || 5) * 60
+      timingTrend.push({ label, actualSec, targetSec, deltaSec: actualSec - targetSec })
+    }
+    speechTrend.push({
+      label,
+      speed: m.speed,
+      fillerRate: m.fillerRate ? Number(m.fillerRate) : null,
+      clarity: m.clarity,
+    })
+  })
+  const activeBank = (bank || []).filter((q) => !q.removed)
+  const newestFirst = [...confirmed].reverse()
+  const states = activeBank.map((q) => questionState(q, newestFirst, version))
+  const total = states.length
+  const resolved = states.filter((state) => state === '已解释' || state === '已掌握').length
+  const unpracticed = states.filter((state) => state === '未练习').length
+  const pending = total - resolved - unpracticed
+  return {
+    completedCount: confirmed.length,
+    pendingMaterialTrend,
+    timingTrend,
+    speechTrend,
+    bankCoverage: {
+      total,
+      resolved,
+      pending,
+      unpracticed,
+      pct: total ? Math.round((resolved / total) * 100) : 0,
+    },
+  }
+}

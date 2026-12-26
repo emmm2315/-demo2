@@ -1,4 +1,4 @@
-import { modelLabel } from './coaching.mjs'
+import { modelLabel, evidenceChoices, retestOutcome } from './coaching.mjs'
 import {
   $,
   esc,
@@ -48,6 +48,7 @@ import {
   parseHistory,
   queueFor,
   analystConcern,
+  projectProgress,
   questionGroups,
   questionState,
   norm,
@@ -708,6 +709,61 @@ function hasAccess() {
   }
   return true
 }
+function retestBoard() {
+  const open = queueFor(sessions, current().id, docs)
+  const passed = sessions.filter((s) => s.confirmed && s.target?.retest && s.version === current().id &&
+    retestOutcome(s, sessions.find((x) => x.id === s.target.sid)).passed)
+  if (!open.length && !passed.length) return ''
+  return `<article class="retest-board"><div class="line between wrap"><h2>整改与复测</h2>
+    <small>V${current().number} · 待处理 ${open.length} 项 · 已确认通过 ${passed.length} 场</small></div>
+    ${open.slice(0, 3).map(({ s, t, status, outcome }) => `<div class="record-row">
+      <div class="grow"><b>${esc(t.q)}</b><small>V${s.versionNumber} · ${esc(status)} · ${esc(outcome?.detail || analystConcern(s, t)?.action || t.judgment?.action || t.item.hint || '补充可核对的依据')}</small></div>
+      <div class="line wrap">${btn('go-to-question', '回看原答', 'link', s.id + ':' + t.id)}
+      ${btn('retest', '用当前材料复测', 'soft', s.id + ':' + t.id)}</div>
+    </div>`).join('')}
+    ${open.length > 3 ? btn('retest-all', '查看全部 ' + open.length + ' 项', 'link') : ''}
+    ${passed.length ? `<details><summary>查看已确认的复测记录</summary>${passed.map(sessionRow).join('')}</details>` : ''}
+  </article>`
+}
+
+async function startRetest(key) {
+  const [sid, id] = key.split(':')
+  const prior = await get('sessions', sid)
+  const t = prior?.segments.find((c) => c.id === id && c.kind === 'qa')
+  if (prior?.pid !== project.id || !prior?.confirmed || !t) return toast('原记录已不可用，请返回答辩记录刷新。')
+  const v = current()
+  const old = latestById(project, prior.version)
+  const choices = evidenceChoices(docs, old ? await docsFor(old) : [], t)
+  const concern = analystConcern(prior, t)
+  const needsProof = concern?.type === 'project' || t.judgment?.status === 'project' || prior.flags?.[id] === '待补材料' || !!prior.target?.needsProof
+  const instruction = concern?.action || t.judgment?.action || t.item.hint || '补充可核对的依据。'
+  const options = choices.map((c, i) => opt(i, (c.changed ? '有变化 · ' : '') + c.file + ' · ' + c.loc + ' · ' + c.quote.slice(0, 30))).join('')
+  modal('用当前材料复测',
+    `<div class="retest-source"><small>基准 V${prior.versionNumber} → 本次 V${v.number}</small>
+      <h3>${esc(t.q)}</h3><p>上次回答　${esc(t.text || '未作答')}</p><p>整改要求　${esc(instruction)}</p></div>
+    <label>关联当前材料中的依据<select id="retest-evidence" name="evidence"><option value="">本次仅练习表达</option>${options}</select></label>
+    <p id="evidence-preview" class="retest-source"></p>
+    <small>${needsProof ? '本题需要补证。未关联材料时可以试答，但不能确认补证完成。' : '复测沿用原问题，可选择最有帮助的证据。'}标记“有变化”仅表示这段文字未在旧材料中出现。</small>`,
+    async (a) => {
+      const evidence = a.evidence === '' ? null : choices[+a.evidence]
+      const page = evidence?.doc === docs[0].id ? evidence.page : Math.min(t.page || 0, docs[0].pages.length - 1)
+      const item = { ...t.item, id: 'retest-' + t.id, version: v.id, ref: evidence, other: null, stale: false, origin: '整改复测' }
+      // The original question stays frozen, but old reference answers are not current evidence.
+      delete item.a
+      delete item.case
+      delete item.talkId
+      closeModal()
+      await toBooth({ mode: 'answer', retest: true, sid, segment: id, baseRevision: prior.revision || 0,
+        needsProof, evidence, item, question: t.q, goal: t.q, action: instruction, page })
+    }, '进入复测')
+  const select = $('retest-evidence')
+  if (choices[0]?.score > 0) select.value = '0'
+  select.onchange = () => {
+    $('evidence-preview').textContent = select.value === '' ? '暂不关联材料' : choices[+select.value].quote
+  }
+  select.onchange()
+}
+
 function home() {
   const deck = docs[0],
     v = current(),
@@ -758,6 +814,7 @@ function home() {
    <div class="prep-list">${preparation.map(([key, ico, title, note]) => `<button type="button" class="prep-item" data-op="part" data-key="${key}"><span class="prep-item-icon">${icon(ico)}</span><span class="grow"><b>${title}</b><small>${note}</small></span>${icon('right')}</button>`).join('')}</div>
   </article>
  </div>
+ ${retestBoard()}
  <article class="home-records"><div class="line between card-head-row"><div><small class="section-label">持续进步</small><h2>最近答辩</h2></div>${btn('nav', '全部记录', 'link', 'records')}</div>
   ${past ? sessionRow(past) : `<div class="record-empty">${icon('time')}<div><b>第一场复盘会出现在这里</b><p>完成答辩后，可回到原话、对应材料和每一个追问。</p></div></div>`}
  </article><div id="import-status" role="status"></div>`
@@ -846,9 +903,31 @@ async function enginesModal() {
   }, { once: true })
   renderEngines()
 }
+function growthBoard(prog) {
+  if (!prog.completedCount) return ''
+  const latestTiming = prog.timingTrend.at(-1)
+  const latestSpeech = prog.speechTrend.at(-1)
+  const firstPending = prog.pendingMaterialTrend[0].count
+  const latestPending = prog.pendingMaterialTrend.at(-1).count
+  const delta = latestTiming?.deltaSec
+  const timing = latestTiming
+    ? `<strong>${delta > 0 ? '+' : ''}${delta}s</strong><span>${latestTiming.label} · ${latestTiming.actualSec}s / 目标 ${latestTiming.targetSec}s</span>`
+    : '<strong>暂无完整汇报</strong>'
+  const speech = [
+    latestSpeech.speed != null ? latestSpeech.speed + ' 字/分' : '',
+    latestSpeech.clarity != null ? latestSpeech.clarity + '%' : '',
+  ].filter(Boolean).join(' · ') || '暂无语音样本'
+  const coverage = prog.bankCoverage
+  const maxPending = Math.max(1, ...prog.pendingMaterialTrend.map((x) => x.count))
+  const maxTiming = Math.max(1, ...prog.timingTrend.map((x) => Math.abs(x.deltaSec)))
+  return `<article class="growth-board"><div class="growth-head"><div><small class="section-label">跨场次变化</small><h2>练习进展</h2></div><small>只呈现可回查的变化，不打主观总分</small></div>
+    <div class="growth-cards"><section><small>已完成演练 · 待补材料</small><strong>${prog.completedCount} 场 · ${firstPending} → ${latestPending}</strong></section><section><small>最近完整汇报控时偏差</small>${timing}</section><section><small>最近一场语速 · 转写置信度</small><strong>${speech}</strong></section><section><small>当前题库已解释或已掌握</small><strong>${coverage.resolved} / ${coverage.total} · ${coverage.pct}%</strong><span>待补 ${coverage.pending} · 未练习 ${coverage.unpracticed}</span></section></div>
+    <div class="growth-bars"><section><b>待补材料项</b>${prog.pendingMaterialTrend.map((x) => `<div><span>${x.label}</span><i><em style="width:${Math.round((x.count / maxPending) * 100)}%"></em></i><strong>${x.count}</strong></div>`).join('')}</section><section><b>完整汇报控时偏差</b>${prog.timingTrend.length ? '' : '<p>单题、章节和中断记录不参与比较。</p>'}${prog.timingTrend.map((x) => `<div><span>${x.label}</span><i><em style="width:${Math.round((Math.abs(x.deltaSec) / maxTiming) * 100)}%"></em></i><strong>${x.deltaSec > 0 ? '+' : ''}${x.deltaSec}s</strong></div>`).join('')}</section></div></article>`
+}
 function records() {
+  const prog = projectProgress(sessions, bank(), current().id)
   main.innerHTML = `<div class="title-row"><div><small class="kicker">${esc(project.title)}</small><h1>答辩记录</h1></div>${primaryAction()}</div>
-  <article>${sessions.map(sessionRow).join('') || `<div class="record-empty">${icon('time')}<div><b>还没有已结束的答辩</b><p>确认结束后，本场的时间轴、逐句原话和报告会保存在这里。</p></div></div>`}</article>
+  ${growthBoard(prog)}${retestBoard()}<article>${sessions.map(sessionRow).join('') || `<div class="record-empty">${icon('time')}<div><b>还没有已结束的答辩</b><p>确认结束后，本场的时间轴、逐句原话和报告会保存在这里。</p></div></div>`}</article>
   <small>按浏览器隔离，手动删除前保留。删除场次将清理会话录像与转写，已固定的项目文件仍会保留。</small>`
 }
 async function openRecord(id) {
@@ -1007,6 +1086,7 @@ async function toBooth(target = null, override = null, setup = null) {
     return toast('材料刚刚更新，请确认当前版本。')
   }
   let v = override || current()
+  if (target?.retest && v.id !== target.item.version) return toast('材料已变更，请重新选择复测依据。')
   const fixedDocs = await docsFor(v)
   if (!fixedDocs.length) return toast('无法打开当时的材料。')
   const all = materialBank(project, fixedDocs, v)
@@ -1117,11 +1197,6 @@ async function removeSession(id) {
     `<p>将永久删除 ${sessionBrief(s)} 的视频分片、转写、分析和练习引用。项目材料与其他独立场次仍然保留。</p>`,
     async () => {
       closeReview()
-      for (const x of sessions)
-        if (x.target?.sid === s.id) {
-          x.target = { ...x.target, sid: null, removed: true, segment: null }
-          await put('sessions', x)
-        }
       await eraseTake(s)
       sessions = await sessionsFor(project)
       go('records')
@@ -1236,7 +1311,7 @@ function prepareQA() {
  ${
    weak.length
      ? `<details class="review-queue" ${filter === 'focus' ? 'open' : ''}><summary>优先复习 · ${weak.length} 项</summary>
- ${weak.map(({ s, t, status, count }) => `<div class="record-row"><div class="grow"><b>${esc(t.q)}</b><small>${esc(status)} · 出现 ${count} 场</small></div>${btn('open-record', '回看', 'link', s.id)}</div>`).join('')}</details>`
+ ${weak.map(({ s, t, status, count }) => `<div class="record-row"><div class="grow"><b>${esc(t.q)}</b><small>${esc(status)} · 出现 ${count} 场</small></div>${btn('go-to-question', '回看', 'link', s.id + ':' + t.id)}${btn('retest', '用当前材料复测', 'soft', s.id + ':' + t.id)}</div>`).join('')}</details>`
      : ''
  }
  ${filter === 'onsite' ? recordedItems() : ''}
@@ -1560,6 +1635,11 @@ Object.assign(actions, {
       .forEach((x, i) => (x.value = plan.weights[i]))
     updateTiming()
     toast(plan.reason)
+  },
+  retest: startRetest,
+  'retest-all': () => {
+    filter = 'focus'
+    go('prep', 'qa')
   },
   'go-to-question': async (data) => {
     const [sid, id] = data.split(':')

@@ -1,3 +1,4 @@
+import { logStep } from './coaching.mjs'
 import { revisionQuestion } from './evidence.mjs'
 // User-owned projects live in this browser. File versions are immutable and
 // copied only by ID. A recording chunk is committed locally before any upload.
@@ -30,6 +31,28 @@ export const get = (name, id) => run(name, 'readonly', (s) => s.get(id))
 export const list = (name) => run(name, 'readonly', (s) => s.getAll())
 export const put = (name, o) => run(name, 'readwrite', (s) => s.put(o, o.id))
 export const del = (name, id) => run(name, 'readwrite', (s) => s.delete(id))
+// Remove derived quotes and approvals in the same transaction as the baseline change.
+function invalidateDependents(store, id, removed) {
+  const request = store.openCursor()
+  request.onsuccess = () => {
+    const cursor = request.result
+    if (!cursor) return
+    const child = cursor.value
+    if (child.target?.sid === id) {
+      if (child.target.retest) {
+        child.confirmation = null
+        child.analysis = null
+        child.baselineInvalidated = true
+        logStep(child, child.duration, removed ? '复测基准已删除' : '复测基准已校对', {
+          reason: '关联引文与确认失效，请重新选择基准。'
+        })
+      }
+      if (removed) child.target = { ...child.target, sid: null, removed: true, segment: null }
+      if (removed || child.target.retest) cursor.update(child)
+    }
+    cursor.continue()
+  }
+}
 // Serialize concurrent analyst, visual and correction writes in one IndexedDB transaction.
 export async function updateSession(id, mutate) {
   let row, failure
@@ -37,9 +60,11 @@ export async function updateSession(id, mutate) {
     const req = store.get(id)
     req.onsuccess = () => {
       try {
+        const previousRevision = req.result?.revision || 0
         if (!req.result || mutate(req.result) === false) return
         row = req.result
         store.put(row, id)
+        if ((row.revision || 0) !== previousRevision) invalidateDependents(store, id, false)
       } catch (err) {
         failure = err
         store.transaction.abort()
@@ -257,12 +282,13 @@ export async function sendRecording(s, concurrency = 3) {
   s.partial = !!(s.partial || s.missing.length)
   return receipt
 }
-export async function eraseTake(s) {
+export async function eraseTake(s, detach = true) {
   const db = await database()
   await new Promise((resolve, reject) => {
     const tx = db.transaction(['sessions', 'chunks', 'erased'], 'readwrite')
     tx.objectStore('chunks').delete(range(s.id))
     tx.objectStore('sessions').delete(s.id)
+    if (detach && s.confirmed) invalidateDependents(tx.objectStore('sessions'), s.id, true)
     tx.objectStore('erased').put({ id: s.id }, s.id)
     tx.oncomplete = resolve
     tx.onabort = () => reject(tx.error)
@@ -281,7 +307,7 @@ export async function flushDeletes() {
   return true
 }
 export async function eraseProject(p) {
-  for (const s of await sessionsFor(p)) await eraseTake(s)
+  for (const s of await sessionsFor(p)) await eraseTake(s, false)
   const other = (await list('projects')).filter((x) => x.id !== p.id)
   const keep = new Set(other.flatMap((x) => x.versions.flatMap((v) => v.files)))
   for (const id of new Set(p.versions.flatMap((v) => v.files))) if (!keep.has(id)) await del('documents', id)

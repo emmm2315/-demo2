@@ -213,6 +213,20 @@ export async function report({
         <small>${esc([e.question, e.anchor || e.quote, e.status ? statusTitle(e.status) : '', e.reason, e.action].filter(Boolean).join(' · '))}</small></div></div>`).join('') || '<p>这场旧记录没有决策事件，可通过上方问答查看原话。</p>'}
     </details>`
   }
+  function retestPanel() {
+    if (!s.target?.retest) return ''
+    const result = retestOutcome(s, previous)
+    const evidence = s.target.evidence
+    const review = s.analysis?.retest
+    return `<article class="retest-result"><div class="line between wrap"><h2>整改复测 · ${esc(result.label)}</h2>
+      ${result.ready ? btn('confirm-retest', '核对并确认', 'primary') : result.passed ? btn('undo-retest', '撤销确认', 'link') : ''}</div>
+      <p>${esc(result.detail)}</p><small>整改要求　${esc(s.target.action)}</small>
+      ${evidence ? `<div class="cite"><span>V${s.versionNumber} · ${esc(evidence.file)} · ${esc(evidence.loc)} · ${evidence.changed ? '文字有变化' : '原有材料'}</span>${esc(evidence.quote)}</div>` : ''}
+      ${review && retestContext(s, previous) ? `<div class="retest-source"><b>分析师复核 · 已校验原文</b>
+        <p>上次　${esc(review.beforeQuote)}</p><p>本次　${esc(review.answerQuote)}</p>
+        ${review.materialQuote ? `<p>依据　${esc(review.materialQuote)}</p>` : ''}<small>${esc(review.reason)}</small></div>` : ''}
+    </article>`
+  }
   function player(id, source, session) {
     if (!source)
       return `<div class="no-media">${session?.settings?.mode === 'text' ? '本场为文字练习，没有录制音视频。' : '没有可用录像。'}</div>`
@@ -264,15 +278,16 @@ export async function report({
     </article>
     ${s.analysis?.coverage && (s.analysis.coverage.included < s.analysis.coverage.total || s.analysis.coverage.shortened)
       ? `<div class="notice">本次分析使用了转写节选，覆盖 ${s.analysis.coverage.included} / ${s.analysis.coverage.total} 个片段。完整原话请查阅问答日志。</div>` : ''}
+    ${retestPanel()}
     ${journalPanel()}
     ${
       s.target && s.target.mode !== 'full'
         ? `<article class="compare-takes"><small class="kicker">同一训练目标 · ${esc(s.target.goal)}</small>
-    <h3>${esc(previousFinding(s, previous))}</h3>
+    <h3>${s.target?.retest ? '对照两次回答 · V' + (previous?.versionNumber || '—') + ' → V' + s.versionNumber : esc(previousFinding(s, previous))}</h3>
     <div class="pair"><div><small>上次　${previous ? 'V' + previous.versionNumber + ' · ' + clock(original?.from) : '记录已移除'}</small>
     ${player('old-play', oldUrl, previous)}<p>${esc(original?.text || '无转写')}</p></div>
     <div><small>本次　V${s.versionNumber} · ${clock(mainSec()?.from)}</small>${player('new-play', url, s)}
-    <p>${esc(mainSec()?.text || '无转写')}</p></div></div>
+    <p>${esc((s.target?.retest ? s.segments.filter((c) => c.kind === 'qa').map((c) => c.text).join(' ') : mainSec()?.text) || '无转写')}</p></div></div>
     ${oldUrl && url ? btn('compare', '从对应片段开始对比', 'soft') : ''}</article>`
         : ''
     }
@@ -558,7 +573,7 @@ export async function report({
         : ''
     }
     <div class="line wrap">${btn('retry-piece', icon('replay') + (qa ? '重答这道题' : '重讲这一章'), 'primary')}
-    ${qa ? btn('retry-variant', '换个问法', 'link') : ''}
+    ${qa ? btn('retry-variant', '换个问法', 'link') + btn('retest', '用当前材料复测', 'soft', s.id + ':' + t.id) : ''}
     ${btn('flag', s.flags[t.id] ? '修改核对标记' : '标记误判', 'link')}</div>`
     if ($('merged-parts'))
       $('merged-parts').onchange = (e) => {
@@ -739,6 +754,25 @@ export async function report({
     'all-takes': onBack,
     'export-log': () => download(project.title + '-问答日志.json', new Blob(
       [JSON.stringify(exportLog(s), null, 2)], { type: 'application/json;charset=utf-8' })),
+    'confirm-retest': () => modal('确认整改结果',
+      '<p>请核对前后回答与材料，说明本次解决了什么问题。确认只对本次材料和校对版本生效。</p><label>核对依据<textarea name="note" required maxlength="500" rows="3"></textarea></label>',
+      async ({ note }) => {
+        if (!note.trim()) throw Error('请填写核对依据。')
+        const prior = await get('sessions', s.target.sid)
+        await patchSession((latest) => {
+          if (!retestOutcome(latest, prior).ready || latest.revision !== s.revision) throw Error('基准记录已变化，请重新复测。')
+          latest.confirmation = { note: note.trim(), revision: latest.revision, at: Date.now() }
+          logStep(latest, latest.duration, '人工确认复测', { reason: note })
+        })
+        draw()
+      }, '确认通过'),
+    'undo-retest': async () => {
+      await patchSession((latest) => {
+        latest.confirmation = null
+        logStep(latest, latest.duration, '撤销复测确认')
+      })
+      draw()
+    },
     'remove-take': remove,
     'case-source': () => viewOrigin(selected().item.case),
     'clip-next': () => {
@@ -922,6 +956,8 @@ export async function report({
           project.title + ' · V' + s.versionNumber,
           date(s.created),
           issueText(s, issues(), metrics()),
+          ...(s.target?.retest ? ['整改复测 · ' + retestOutcome(s, previous).label, retestOutcome(s, previous).detail,
+            '关联依据　' + (s.target.evidence?.quote || '未关联')] : []),
           ...issues().map((f) => `${clock(f.at)} ${f.title}\n${f.quote}\n${f.action}`),
           ...s.segments.map(
             (c) => `${clock(c.from)}–${clock(c.to)} ${c.title}\n${c.text || '无转写'}\n${c.reason || ''}`,
