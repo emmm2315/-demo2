@@ -28,12 +28,13 @@ ROOT = Path(__file__).resolve().parent
 SERVER_BUILD = hashlib.sha256(
     b"".join((ROOT / name).read_bytes() for name in ("server.py", "booth.py", "speech.py", "providers.py"))
 ).hexdigest()[:16]
-sys.path.insert(0, str(ROOT / ".deps"))
+import paths
+
+sys.path.insert(0, str(paths.deps_dir()))
 from pypdf import PdfReader
 
 from providers import PRESETS, ProviderError, ProviderStore, chat_completion, validate_url
 import booth
-import paths
 import slides
 from research.media import ready as asr_ready
 from research.provider import Model, ResearchError, object_schema, parse_model

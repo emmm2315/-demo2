@@ -10,7 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / ".deps"))
+ROOT = Path(__file__).resolve().parent
+import paths
+
+sys.path.insert(0, str(paths.deps_dir()))
 
 from playwright.sync_api import sync_playwright
 

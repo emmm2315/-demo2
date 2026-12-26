@@ -1,9 +1,24 @@
 """Resolve read-only application resources and writable per-user data."""
 
 import os
+import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent
+
+
+def deps_dir() -> Path:
+    if os.getenv("DAL_DEPS"):
+        return Path(os.environ["DAL_DEPS"]).resolve()
+    base = APP_ROOT / ".deps"
+    tagged = base / f"cp{sys.version_info.major}{sys.version_info.minor}"
+    if tagged.is_dir():
+        return tagged
+    # Preserve existing compatible installations and bundled desktop wheels.
+    if any((base / "PIL" / ("_imaging" + suffix)).is_file() for suffix in EXTENSION_SUFFIXES):
+        return base
+    return tagged
 
 
 def data_home() -> Path:

@@ -20,7 +20,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / ".deps"))
+sys.path.insert(0, str(ROOT))
+import paths
+
+TEST_DEPS = paths.deps_dir()
+sys.path.insert(0, str(TEST_DEPS))
 
 from playwright.sync_api import sync_playwright
 

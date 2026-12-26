@@ -16,7 +16,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / ".deps"))
+import paths
+
+sys.path.insert(0, str(paths.deps_dir()))
 
 import booth
 import prepare_media
@@ -312,8 +314,11 @@ class StudioCase(unittest.TestCase):
                 return [Frame(0.0), Frame(1.0), Frame(2.0)]
 
         fake_av = SimpleNamespace(open=Mock(return_value=Stream()))
-        with patch.dict(sys.modules, {"av": fake_av, "mediapipe": fake_mp}):
-            result = screening.run("fake.webm")
+        # Both landmarkers are doubles. Run independently of installed models and host performance tier.
+        for name in ("face_landmarker.task", "pose_landmarker_lite.task"):
+            (self.db.home / name).write_bytes(b"fixture")
+        with patch.dict(sys.modules, {"av": fake_av, "mediapipe": fake_mp}), patch.object(sys, "path", sys.path.copy()):
+            result = screening.run("fake.webm", interval_ms=950, parallel=True, vision_dir=self.db.home)
         # 两模型都在线程池中被调用，且每帧结果与 frame_state 直接计算一致。
         self.assertEqual(face_model.calls, 3)
         self.assertEqual(pose_model.calls, 3)

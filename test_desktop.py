@@ -15,6 +15,23 @@ import paths
 
 
 class DesktopCase(unittest.TestCase):
+    def test_deps_dir_respects_override_and_compatible_pillow(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(paths, "APP_ROOT", Path(tmp)), patch.dict(
+            "os.environ", {"DAL_DEPS": ""}
+        ):
+            base = Path(tmp) / ".deps"
+            pil = base / "PIL"
+            pil.mkdir(parents=True)
+            (pil / "_imaging.cp000-win_amd64.pyd").touch()
+            tagged = base / f"cp{sys.version_info.major}{sys.version_info.minor}"
+            self.assertEqual(paths.deps_dir(), tagged)
+            (pil / ("_imaging" + paths.EXTENSION_SUFFIXES[0])).touch()
+            self.assertEqual(paths.deps_dir(), base)
+            tagged.mkdir()
+            self.assertEqual(paths.deps_dir(), tagged)
+            with patch.dict("os.environ", {"DAL_DEPS": tmp}):
+                self.assertEqual(paths.deps_dir(), Path(tmp).resolve())
+
     def test_choose_port_falls_back_when_preferred_occupied(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
             occupied.bind(("127.0.0.1", 0))

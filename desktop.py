@@ -15,7 +15,7 @@ from pathlib import Path
 
 import paths
 
-DEPS = str(paths.APP_ROOT / ".deps")
+DEPS = str(paths.deps_dir())
 if DEPS not in sys.path:
     sys.path.insert(0, DEPS)
 

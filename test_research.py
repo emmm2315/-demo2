@@ -10,7 +10,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).parent / ".deps"))
+import paths
+
+sys.path.insert(0, str(paths.deps_dir()))
 from research.engine import Research, affinity, check_watch, consider_changes
 from research.media import parse_tracks
 from research.provider import ResearchError, Stopped
