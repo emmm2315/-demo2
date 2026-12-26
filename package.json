@@ -6,6 +6,6 @@
   "scripts": {
     "dev": "python -B server.py --port 7100",
     "start": "python -B server.py --port 7100",
-    "test": "node --test audit.test.mjs watch.test.mjs logic.test.mjs capture.test.mjs"
+    "test": "node --test audit.test.mjs watch.test.mjs logic.test.mjs capture.test.mjs coaching.test.mjs"
   }
 }

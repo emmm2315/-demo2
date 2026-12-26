@@ -1,3 +1,4 @@
+import { retestOutcome, percentages } from './coaching.mjs'
 import { makeBank, excerpts, nextQuestion, slideDiscrepancy } from './evidence.mjs'
 import { fileBlocks, materialText } from './library.mjs'
 import { challenge } from './audit.mjs'
@@ -176,19 +177,39 @@ export function questionGroups(items) {
   }
   return groups
 }
+// Keep the live verdict immutable. A later, cited analyst objection reopens
+// the issue for review but cannot silently mark a missing experiment resolved.
+export function analystConcern(s, t) {
+  return s.analysis?.findings?.find((f) => f.segment === t.id && f.type !== 'resolved' &&
+    f.quote?.length >= 5 && t.text?.includes(f.quote) &&
+    !['误判', '已解释'].includes(s.issueFlags?.[t.id + ':' + f.type]))
+}
+function finalStatus(s, t) {
+  const objection = analystConcern(s, t)
+  if (t.judgment?.status === 'project') return 'project'
+  if (objection && t.judgment?.status === 'resolved') return 'uncertain'
+  return objection?.type || t.judgment?.status
+}
+
 export function questionState(q, sessions, version) {
   if (q.stale) return '待复核'
   if (q.reviewState && q.reviewVersion === version) return q.reviewState
   for (const s of sessions) {
     if (!s.confirmed) continue
-    const a = s.segments.filter((t) => t.kind === 'qa' && t.item?.key === q.key)
+    const a = s.segments.filter((t) => t.kind === 'qa' && !t.unanswered && t.item?.key === q.key)
     if (!a.length) continue
     if (s.version !== version) return '待复核'
+    if (s.target?.retest) {
+      const outcome = retestOutcome(s, sessions.find((x) => x.id === s.target.sid))
+      return outcome.passed ? '已掌握' : outcome.label === '待补材料' ? '待补材料' : '待复核'
+    }
     const last = a.at(-1)
     if (s.flags?.[last.id]) return s.flags[last.id] === '误判' ? '待复核' : s.flags[last.id]
-    return last.judgment?.status === 'resolved'
+    const status = finalStatus(s, last)
+    if (status === 'uncertain' && analystConcern(s, last)) return '待复核'
+    return status === 'resolved'
       ? '已解释'
-      : last.judgment?.status === 'project'
+      : status === 'project'
         ? '待补材料'
         : '待补充'
   }
@@ -448,7 +469,8 @@ export function acceptJudge(result, plan, bank, s) {
     prev = qa.at(-1)
   if (!plan || !result) return plan
   if (!prev && s.target?.mode === 'answer') return plan
-  if (result.action === 'finish' && prev) return null
+  if (result.action === 'finish') return plan
+  if (typeof result.gap !== 'string' || result.gap.length > 320) return plan
   if (!validQuestion(result.q) || qa.some((t) => norm(t.q) === norm(result.q))) return plan
   const match = bank.find((x) => x.id === result.source && !x.stale)
   if (
@@ -457,15 +479,20 @@ export function acceptJudge(result, plan, bank, s) {
     !qa.some((t) => t.item.key === match.key) &&
     s.target?.mode !== 'answer'
   ) {
+    if (plan.parent) return plan
     if (prev?.item.kind === 'comparability' && !prev.judgment?.stop && prev.depth < 2) return plan
     if (s.first && !prev && match.key !== plan.item.key) return plan
-    if (['comparability', 'population'].includes(plan.item.kind) && !prev && match.kind !== plan.item.kind)
-      return plan
+    if (['comparability', 'population'].includes(plan.item.kind) && !prev) {
+      if (match.key !== plan.item.key) return plan
+      const figures = new Set(percentages(result.q))
+      if (percentages(plan.q).some((v) => !figures.has(v))) return plan
+    }
     return { item: match, q: result.q, reason: result.gap, generated: true }
   }
   if (
     result.action === 'follow' &&
     prev &&
+    result.source === prev.item.id &&
     !prev.judgment?.stop &&
     prev.depth < 2 &&
     result.anchor?.length >= 2 &&
@@ -758,13 +785,14 @@ export function sectionResults(s, docs) {
         c &&
         f.quote?.length >= 5 &&
         norm(c.text).includes(norm(f.quote)) &&
-        f.type !== 'resolved' &&
-        !(c.judgment?.status === 'resolved' && f.type === 'project')
+        f.type !== 'resolved'
       )
     })
     .map((f) => ({
       ...f,
       id: f.segment,
+      ...(s.segments.find((t) => t.id === f.segment)?.judgment?.status === 'resolved'
+        ? { type: 'uncertain', title: '端云意见待复核 · ' + f.title } : {}),
       at:
         s.segments.find((c) => c.id === f.segment).answerAt ??
         s.segments.find((c) => c.id === f.segment).from,
@@ -780,24 +808,30 @@ export function queueFor(sessions, version, docs) {
   const seen = new Set(),
     issues = []
   const now = norm(materialText(docs))
-  for (const s of sessions) {
+  const ordered = [...sessions].sort((a, b) => b.created - a.created)
+  for (const s of ordered) {
     if (!s.confirmed) continue
     for (const t of s.segments.slice().reverse()) {
       if (t.kind !== 'qa' || t.unanswered) continue
       const key = t.item.key
       if (seen.has(key)) continue
       seen.add(key)
-      if (t.judgment?.status === 'resolved' || ['误判', '已解释'].includes(s.flags?.[t.id])) continue
       const changed = s.version !== version
+      const outcome = s.target?.retest ? retestOutcome(s, sessions.find((x) => x.id === s.target.sid)) : null
+      const status = finalStatus(s, t)
+      if (!outcome && ['误判', '已解释'].includes(s.flags?.[t.id])) continue
+      if (outcome ? outcome.passed && !changed : status === 'resolved' && !s.flags?.[t.id]) continue
       const obsolete = changed && !now.includes(norm(t.item.ref?.quote))
       issues.push({
         s,
         t,
-        status: obsolete ? '材料已更新 · 待复核' : changed ? '新版本待复核' : statusTitle(t.judgment?.status),
+        status: obsolete ? '材料已更新 · 待复核' : changed ? '新版本待复核' :
+          outcome?.label || s.flags?.[t.id] || statusTitle(status),
+        outcome,
         changed,
         count: sessions.filter(
           (x) =>
-            x.confirmed && x.segments.some((c) => c.item?.key === key && c.judgment?.status !== 'resolved'),
+            x.confirmed && x.segments.some((c) => c.item?.key === key && !c.unanswered),
         ).length,
       })
     }

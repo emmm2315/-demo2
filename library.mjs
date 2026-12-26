@@ -30,6 +30,25 @@ export const get = (name, id) => run(name, 'readonly', (s) => s.get(id))
 export const list = (name) => run(name, 'readonly', (s) => s.getAll())
 export const put = (name, o) => run(name, 'readwrite', (s) => s.put(o, o.id))
 export const del = (name, id) => run(name, 'readwrite', (s) => s.delete(id))
+// Serialize concurrent analyst, visual and correction writes in one IndexedDB transaction.
+export async function updateSession(id, mutate) {
+  let row, failure
+  await run('sessions', 'readwrite', (store) => {
+    const req = store.get(id)
+    req.onsuccess = () => {
+      try {
+        if (!req.result || mutate(req.result) === false) return
+        row = req.result
+        store.put(row, id)
+      } catch (err) {
+        failure = err
+        store.transaction.abort()
+      }
+    }
+    return req
+  }).catch((err) => { throw failure || err })
+  return row
+}
 export const uid = () => crypto.randomUUID()
 export const version = (p) => p.versions.at(-1)
 export const latestById = (p, id) => p.versions.find((v) => v.id === id)

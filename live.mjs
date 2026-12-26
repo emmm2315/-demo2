@@ -1,4 +1,8 @@
 import {
+  logStep, modelLabel, modelJournal, recentTurns, modelMaterial, judgeSources,
+  assessTurn, validSource, retestContext, reconcileTurn,
+} from './coaching.mjs'
+import {
   $,
   actions,
   btn,
@@ -14,7 +18,7 @@ import {
   toast,
   reason,
 } from './ui.mjs'
-import { uid, put, get, studio, sendRecording, materialText, replayBlob, timeoutSignal } from './library.mjs'
+import { uid, put, get, updateSession, studio, sendRecording, replayBlob, timeoutSignal } from './library.mjs'
 import { audit } from './audit.mjs'
 import {
   Recorder,
@@ -76,12 +80,11 @@ export function syncTake(s, concurrency = 3) {
     } catch {
       s.synced = false
     }
-    const latest = await get('sessions', s.id)
-    if (latest) {
+    await updateSession(s.id, (latest) => {
       latest.synced = s.synced
       latest.missing = s.missing
-      await put('sessions', latest)
-    }
+      latest.partial = !!(latest.partial || s.partial)
+    })
   })()
   inFlightSyncs.set(s.id, task)
   task.then(
@@ -101,6 +104,8 @@ export function preview({
   covered,
   first,
   connection,
+  analyst = connection,
+  baseline = null,
   capabilities,
   back,
   finished,
@@ -170,6 +175,7 @@ export function preview({
     asrInstallText = '',
     visionInstallTimer = null,
     visionInstallText = ''
+  let judgeFailures = 0
   const invalidTokens = new Set()
   let neural = null,
     tts = null,
@@ -470,7 +476,7 @@ export function preview({
           <label>同场人数<select id="people">${[1, 2, 3, 4, 5, 6, 7, 8].map((i) => opt(i, i === 1 ? '单人' : i + ' 人 · 共用一台设备', settings.people)).join('')}</select></label>
           <div id="members"></div>
           <div class="judge-model-row line between wrap">
-            <div><small>评委出题模型</small><b>${connection ? 'AI 评委 · ' + (connection.kind === 'codex' ? 'Codex' : connection.kind === 'saved' ? '已保存的云端 API' : connection.kind === 'configured' ? '环境 API' : '兼容 API') : '本地规则评委'}</b></div>
+            <div><small>现场评委 · 会后分析师</small><b>${esc(modelLabel(connection))} · ${esc(modelLabel(analyst))}</b></div>
             ${btn('lobby-model', '切换模型', 'soft')}
           </div>
           ${target?.mode === 'chapter' ? '' : `<label class="tick"><input type="checkbox" id="read-q" ${settings.tts ? 'checked' : ''}><span>语音播报评委问题<small>建议佩戴耳机，避免评委声音被再次录入</small></span></label>
@@ -490,7 +496,7 @@ export function preview({
               : ''
           }
           <div class="consent">
-            <small>${settings.mode === 'text' ? '本场仅保存文字、页码与时间。' : `采集${recordLabel()}、页码与时间，分片保存在当前浏览器及本机服务目录。`}${connection ? '使用外部模型时会发送必要材料摘录、转写与统计，不发送音视频文件。' : '本地规则评委不向外发送材料。'}</small>
+            <small>${settings.mode === 'text' ? '本场仅保存文字、页码与时间。' : `采集${recordLabel()}、页码与时间，分片保存在当前浏览器及本机服务目录。`}${connection || analyst ? '所选外部模型会收到材料摘录、问答日志与相关转写，复测含上次对应回答和本版证据。不发送音视频文件。' : '本地评委与复盘不外发材料。'}</small>
             <label class="tick consent-tick"><input type="checkbox" id="consent"><span id="consent-label"></span></label>
           </div>
           <button id="begin-take" class="primary wide" data-op="begin" disabled>${icon('play')}${settings.mode === 'text' ? '开始文字练习' : '开始录制并进入汇报'}</button>
@@ -1039,12 +1045,14 @@ export function preview({
     updateMicStatus()
   }
 
+  function remainingTime(now) {
+    const budget = s.qaAt == null ? settings.talk : settings.ask
+    return budget * 60000 - (now - (s.qaAt ?? 0))
+  }
   function timer() {
     if (!s || !$('time-left')) return
     const now = phase === 'interrupted' ? s.duration : stamp()
-    const budget = s.qaAt == null ? settings.talk : settings.ask
-    const used = now - (s.qaAt ?? 0)
-    const left = budget * 60000 - used
+    const left = remainingTime(now)
     $('time-left').textContent = (left < 0 ? '+' : '') + mmss(Math.abs(left))
     $('time-left').classList.toggle('late', left < 0)
     if ($('elapsed')) $('elapsed').textContent = clock(now)
@@ -1115,7 +1123,7 @@ export function preview({
           <div class="judge-head"><div class="line wrap">${badge('Q' + mainCount + (current.depth ? ' · 追问 ' + current.depth : ''))}${current.item?.tag ? badge(current.item.tag) : ''}${badge(asking ? '正在播报' : settings.mode === 'text' ? '文字作答' : '请作答', 'state')}</div>
           ${ttsReady && voice ? `<select id="live-voice" aria-label="评委音色">${voices.map((v) => opt(v.id, v.label, settings.voice)).join('')}</select>` : ''}</div>
           ${ttsReady && voice ? `<div class="waveform-box compact-wave"><div class="waveform-meta"><span>评委语音</span><span id="tts-state">${esc(ttsStatus)}</span></div><canvas id="tts-wave" aria-hidden="true"></canvas></div>` : ''}
-          <div class="question-copy"><small class="kicker">${label} · ${esc(current.by || '评委提问')}</small><h1 id="question">${esc(current.q)}</h1><p>${settings.mode === 'text' ? '输入回答后点击“回答完毕”' : '说完后点击“回答完毕”'}；可翻页查看材料辅助作答。</p></div>
+          <div class="question-copy"><small class="kicker">${label} · ${esc(current.by || '评委提问')} · 本机日志已开启</small><h1 id="question">${esc(current.q)}</h1><p>${settings.mode === 'text' ? '输入回答后点击“回答完毕”' : '说完后点击“回答完毕”'}；可翻页查看材料辅助作答。</p></div>
           ${voicePanelMarkup()}
           <div class="judge-foot"><div class="line wrap">${ttsReady && voice ? btn('reread', icon('sound') + '重播提问', 'soft', '', 'id="reread"') : ''}${asking ? btn('listen-answer', icon('mic') + '直接作答', 'primary', '', 'id="listen-answer"') : ''}${answering && settings.asr && settings.mode !== 'text' ? btn('typing', s.showInput ? '收起文字' : '补充文字', 'soft', '', 'id="typing-toggle"') : ''}${answering && settings.asr ? btn('clear-answer', '重说本题', 'soft subtle', '', 'id="clear-answer"') : ''}</div><small id="answer-elapsed"></small></div>
         </div>`
@@ -1357,7 +1365,9 @@ export function preview({
       flags: {},
       qaAt: null,
       revision: 0,
-      judge: connection ? 'AI 评委' : '本地规则',
+      judge: modelLabel(connection),
+      analyst: modelLabel(analyst),
+      journal: [],
       audit: ver.audit ? audit(ver.audit.csv, ver.audit.target, ver.audit.direction) : null,
     }
     voice = settings.tts
@@ -1368,6 +1378,7 @@ export function preview({
     try {
       await put('sessions', s)
       await recorder.start()
+      logStep(s, 0, '开始演练', { model: s.judge, reason: '会后分析师 · ' + s.analyst })
       s.speakers.push({ at: 0, who: namesFor(settings)[0] })
       s.pages.push({ at: 0, page: pg })
       phase = 'talk'
@@ -1430,41 +1441,71 @@ export function preview({
   async function decide() {
     const id = ++request
     if (ending || phase === 'interrupted') return
-    if (timedOut()) return completeQA()
-    let next = proposeQuestion(bank, s, stamp())
-    if (!next) return completeQA()
-    if (connection) {
-      transition('评委正在准备下一问')
+    const last = s.segments.filter((c) => c.kind === 'qa').at(-1)
+    const local = proposeQuestion(bank, s, stamp())
+    let next = local
+    const canProbe = last && !last.skipped && last.text && last.depth < 2 && last.judgment?.status === 'resolved'
+    if (!timedOut() && connection && (local || canProbe)) {
+      const model = modelLabel(connection)
+      const started = stamp()
+      const proposed = local?.parent ? 'follow' : local ? 'new' : 'finish'
+      const sources = judgeSources(bank, local, last)
+      transition(last ? '评委正在核对上一轮证据' : '评委正在核对汇报与材料')
+      logStep(s, started, '请求评委', { model, segment: last?.id, proposed, source: local?.item.id, question: local?.q })
+      await persist().catch(problem)
       try {
-        await recorder.ensureServer()
-        const evidence = bank
-          .filter((q) => !q.stale)
-          .slice(0, 24)
-          .map((q) => ({ id: q.id, topic: q.tag, source: q.ref?.quote, other: q.other?.quote, example: q.q }))
-        const rows = s.segments.map((c) => ({
-          kind: c.kind,
-          source: c.item?.id,
-          question: c.q,
-          text: c.text?.slice(0, 2000),
-          depth: c.depth,
-        }))
+        const deadline = Math.min(connection.kind === 'codex' ? 30000 : 15000, remainingTime(stamp()))
+        const signal = timeoutSignal(Math.max(1, deadline))
+        await recorder.ensureServer(signal)
+        if (id !== request || ending || phase === 'interrupted') return
         const result = await studio(s, 'judge', {
-          material: materialText(docs).slice(0, 16000),
-          connection,
-          context: rows.slice(-45),
-          evidence,
-          next: { action: next.parent ? 'follow' : 'new', source: next.item.id, q: next.q },
-          remainingSeconds: Math.ceil(settings.ask * 60 - (stamp() - s.qaAt) / 1000),
-        })
+          material: modelMaterial(docs, pg), connection, contest: project.contest,
+          version: ver.number, focus: target?.goal || local?.item.tag,
+          context: recentTurns(s), journal: modelJournal(s), evidence: sources,
+          retest: retestContext(s, baseline),
+          next: { action: proposed, source: local?.item.id, q: local?.q },
+          remainingSeconds: Math.ceil(remainingTime(stamp()) / 1000),
+        }, null, signal)
         if (id !== request || ending) return
-        next = acceptJudge(result, next, bank, s)
+        if (!['new', 'follow', 'finish'].includes(result?.action)) throw Error('无效评委响应')
+        judgeFailures = 0
+        const assessment = assessTurn(result, last)
+        if (assessment) {
+          last.assessment = assessment
+          const decision = reconcileTurn(last, assessment)
+          if (decision.judgment !== last.judgment) {
+            last.judgment = decision.judgment
+            next = proposeQuestion(bank, s, stamp())
+          }
+          logStep(s, stamp(), '评委核对', { model, segment: last.id, ...assessment })
+          logStep(s, stamp(), '合并判断', { segment: last.id, status: last.judgment.status, reason: decision.reason })
+        }
+        const anchored = validSource(result, sources, last)
+        if (anchored) next = acceptJudge(result, next, bank, s)
+        logStep(s, stamp(), next?.generated ? '采用云端问题' : next ? '保留本地问题' : '结束出题', {
+          model, segment: last?.id, proposed: result.action, chosen: next ? (next.parent ? 'follow' : 'new') : 'finish',
+          source: next?.item.id, anchor: anchored ? result.anchor : '', ms: stamp() - started,
+          question: anchored && !next?.generated ? result.q : '',
+          reason: next?.generated ? result.gap : !anchored && result.action !== 'finish'
+            ? '来源、原话或百分比未通过核对' : '按本地题序、复测目标和追问上限执行',
+        })
       } catch (err) {
-        if (id === request) needRetry(err, decide)
-        return
+        if (id !== request || ending) return
+        judgeFailures++
+        const reason = err?.name === 'TimeoutError' ? '评委响应超时' : '模型调用失败或返回格式无效'
+        logStep(s, stamp(), '本地接管', { model, segment: last?.id, chosen: proposed, ms: stamp() - started, reason })
+        if (judgeFailures >= 2) connection = null
+        toast(reason + (connection ? '，本轮使用本地规则。' : '，本场后续改用本地规则。'))
+        next = local
       }
     }
-    if (id !== request || ending) return
-    if (!next || timedOut()) return completeQA()
+    if (id !== request || ending || phase === 'interrupted') return
+    if (!next || timedOut()) {
+      logStep(s, stamp(), '问答结束', { reason: timedOut() ? '问答时间已到' : '当前没有待问问题' })
+      await persist().catch(problem)
+      if (id === request && !ending) completeQA()
+      return
+    }
     await pose(next)
   }
 
@@ -1485,7 +1526,7 @@ export function preview({
       item: next.item,
       reason: next.reason,
       probe: next.probe,
-      by: next.generated ? '模型判断' : next.item?.origin || '材料预测',
+      by: next.generated ? modelLabel(connection) : next.item?.origin || '材料预测',
       from: stamp(),
       to: stamp(),
       text: '',
@@ -1493,6 +1534,9 @@ export function preview({
       emptyAttempts: 0,
     }
     s.segments.push(current)
+    logStep(s, current.from, parent ? '追加追问' : '提出问题', {
+      segment: id, source: next.item.id, question: current.q, reason: next.reason, model: current.by,
+    })
     await persist().catch(problem)
     if (!ending && phase !== 'interrupted') speak()
   }
@@ -1680,6 +1724,11 @@ export function preview({
         return
       }
     }
+    if (talk) logStep(s, s.qaAt, '进入问答', { segment: segment?.id, reason: '汇报已结束' })
+    else logStep(s, segment.to, skip ? '跳过问题' : '提交回答', {
+      segment: segment.id, status: segment.judgment.status, reason: segment.judgment.reason,
+      action: segment.judgment.action, model: '本地规则',
+    })
     await persist()
     await decide()
   }
@@ -1774,7 +1823,7 @@ export function preview({
     const was = phase
     modal(
       '确认结束本场？',
-      `<p>${was === 'interrupted' ? '录制已经中断，缺失区间不参与评价。' : settings.mode === 'text' ? '确认后保存本场文字、页码与时间，当前未提交的输入也会一并保存。' : '确认后停止采集并保存本场。尚未提交的实时转写也会一并整理入库。'}</p><p>${connection ? '分析师会在结束后读取本场转写和材料。' : settings.mode === 'text' ? '结束后生成文字复盘，可逐段查看、校对并重练。' : '结束后生成本地复盘，可逐段回听与校对。'}</p>`, 
+      `<p>${was === 'interrupted' ? '录制已经中断，缺失区间不参与评价。' : settings.mode === 'text' ? '确认后保存本场文字、页码与时间，当前未提交的输入也会一并保存。' : '确认后停止采集并保存本场。尚未提交的实时转写也会一并整理入库。'}</p><p>${analyst ? '分析师会在结束后读取本场转写和材料。' : settings.mode === 'text' ? '结束后生成文字复盘，可逐段查看、校对并重练。' : '结束后生成本地复盘，可逐段回听与校对。'}</p>`,
       async () => {
         if (ending) return
         ending = true
@@ -1784,12 +1833,14 @@ export function preview({
         clearInterval(interval)
         stopTtsPlayback()
         const end = phase === 'interrupted' ? s.duration : stamp()
+        logStep(s, end, '确认结束', { segment: current?.id })
         const parts = s.qaAt == null ? s.segments.filter((x) => x.kind === 'talk') : [current].filter(Boolean)
         if (['talk', 'answer', 'asking'].includes(phase) && current) {
           readTyped()
           current.to = end
         }
         if (s.qaAt == null) s.talkEnd ??= end
+        if (s.demos.at(-1)?.to == null && s.demos.length) s.demos.at(-1).to = end
         s.duration = end
         const captureStop = recorder?.active ? recorder.endAudio() : Promise.resolve()
         showSaving(
@@ -1813,13 +1864,15 @@ export function preview({
               s.segments.filter((x) => x !== current),
             )
           }
+          if (current?.kind === 'qa' && !s.journal.some((e) => ['提交回答', '跳过问题'].includes(e.event) && e.segment === current.id))
+            logStep(s, end, current.unanswered ? '结束时未回答' : '结束时保存回答', { segment: current.id, status: current.judgment?.status, reason: current.judgment?.reason })
           if (s.interrupted || (isRecording(s) && !s.count)) s.partial = true
           s.confirmed = true
           s.endedAt = Date.now()
           await persist()
           syncTake(s, capabilities.profile?.limits?.sync_concurrency || 3)
           shutdown()
-          await finished(s, connection)
+          await finished(s, analyst)
         } catch {
           s.partial = true
           s.confirmed = true
@@ -1852,8 +1905,10 @@ export function preview({
       if (!lock) {
         syncOptions()
         consentGiven = $('consent')?.checked ?? consentGiven
-        modelSettings((choice) => {
+        modelSettings((choice, reviewChoice) => {
+          if (choice !== connection || reviewChoice !== analyst) consentGiven = false
           connection = choice
+          analyst = reviewChoice
           drawPreview()
         })
       }

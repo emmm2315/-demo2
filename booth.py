@@ -35,9 +35,19 @@ PROMPTS = {
 或 finish（没有值得再问的问题）。source 选给出的题目 id，若追问沿用当前 id。q 只包含一个中文问句，
 不提供答案、打分、纠错、评价或建议。若用户说不知道，或连续重复，转到别的角度。不要复述已解释的内容。
 如果用户说明了数字口径不同，请追问该结论能否成立。gap 仅供会后复核，简述为什么要追问或结束。
-anchor 逐字摘抄一段用户原话或来源中的短语，作为追问依据。""",
+结合 contest、focus 和复测目标 retest，先检查是否回答了原问题，再追问证据、替代方案或边界。不要把旧版数字当作本版事实。
+new 必须选 evidence 中存在的 source，anchor 连续摘录该项 source 或 example 的 2 至 65 字。
+follow 必须使用最后一轮的 source，anchor 逐字摘录最后回答的 2 至 65 字。finish 仅在问题已覆盖后使用。
+assessment 只针对最后一轮回答，segment 填片段 id，quote 从该回答连续摘录 5 至 65 字；没有回答则填空串和 none。
+status 取 resolved（已解释）、delivery（表达缺口）、project（项目证据缺失）、uncertain（无法判断）或 none。
+reason 指出已提供和仍缺少的依据，action 给出一个可检查的整改动作。评估仅供会后，不得写入 q。
+问题中的百分比必须来自所选来源或本轮原话，不自行补数字。缺少实测、用户承认未验证或材料口径不一致时不得判 resolved。若有未解问题优先追问，每题最多两次。""",
     "analyst": """你是独立的会后分析师，当前答辩已结束。结合材料和带编号片段复盘。只评价已提供的证据。
-返回 JSON 对象，顶层必须包含 summary（字符串）和 findings（数组）两个字段。
+返回 JSON 对象，包含 summary、findings 和 retest。现场判断仅作线索，依据原文独立审查，优先标出未验证主张。coverage 给出送检范围，有截断或缺失时不得据此认定漏讲。
+复测时对照 retest.before、整改要求、当前回答和本版材料，保留问题原意，不因换版本或回答更长就视为解决。
+retest.status 为 improved、pending、uncertain 或 none。beforeQuote、answerQuote、materialQuote 分别从上次回答、
+本次回答、本版 retest.evidence 逐字连续摘录 5 至 100 字，缺失则填空。reason 解释变化及仍待核查部分。
+没有复测任务时 status 为 none，其他字段均为空串。复测结论供用户核对，不能替用户确认通过。
 findings 按影响程度选最多三项发现。每项含 segment（填真实片段 id）、quote（摘录该片段 text 连续 5 至 65 字）、
 title（描述问题）、impact（指明影响）、action（给出可验证的练习或补证动作）、type（为 delivery 表达、project 材料、
 resolved 已解释 或 uncertain 待核实）。区分现场解释已解决的问题和仍缺的项目证据，不能把沉默猜成忘词，
@@ -45,10 +55,18 @@ resolved 已解释 或 uncertain 待核实）。区分现场解释已解决的�
 }
 SCHEMAS = {
     "judge": object_schema(
-        action=("new", "follow", "finish"), source="string", q="string", anchor="string", gap="string"
+        action=("new", "follow", "finish"), source="string", q="string", anchor="string", gap="string",
+        assessment=object_schema(
+            segment="string", quote="string", status=("none", "resolved", "delivery", "project", "uncertain"),
+            reason="string", action="string",
+        ),
     ),
     "analyst": object_schema(
         summary="string",
+        retest=object_schema(
+            status=("none", "improved", "pending", "uncertain"), beforeQuote="string",
+            answerQuote="string", materialQuote="string", reason="string",
+        ),
         findings=[
             object_schema(
                 segment="string",
@@ -645,10 +663,10 @@ class Studio:
         key = hashlib.sha256(
             json.dumps(
                 [
-                    body.get("material"),
-                    body.get("segments"),
-                    body.get("metrics"),
-                    body.get("revision"),
+                    PROMPTS["analyst"], SCHEMAS["analyst"],
+                    {k: v for k, v in body.items() if k not in ("connection", "visual")},
+                    {k: v for k, v in (body.get("connection") or {}).items()
+                     if k in ("kind", "url", "model", "provider", "updated", "analystModel")},
                 ],
                 sort_keys=True,
             ).encode()
@@ -665,13 +683,18 @@ class Studio:
                 raise StateError("本场分析正在进行。")
             db.execute("UPDATE takes SET analyzing=? WHERE id=?", (started, sid))
         try:
-            result = call("analyst", body)
+            # The local link is needed to evict cached quotes on deletion. Never send it to a model.
+            baseline = body.get("baselineId")
+            result = call("analyst", {k: v for k, v in body.items() if k != "baselineId"})
+            if not isinstance(result, dict) or not isinstance(result.get("summary"), str) or not isinstance(result.get("findings"), list):
+                raise ResearchError("分析结果缺少结构化摘要或证据，请重新复核。")
             with self.db() as db:
                 self.lookup(db, owner, sid)
-                db.execute(
-                    "UPDATE takes SET analysis=? WHERE id=?",
-                    (json.dumps({"key": key, "result": result}, ensure_ascii=False), sid),
-                )
+                if not baseline or db.execute(
+                    "SELECT 1 FROM takes WHERE owner=? AND id=?", (owner, baseline)
+                ).fetchone():
+                    cache = json.dumps({"key": key, "result": result, "baseline": baseline}, ensure_ascii=False)
+                    db.execute("UPDATE takes SET analysis=? WHERE id=?", (cache, sid))
             return result
         finally:
             with self.db() as db:
@@ -798,10 +821,16 @@ class Studio:
         if action == "erase":
             with self.db() as db:
                 db.execute("DELETE FROM takes WHERE id=? AND owner=?", (sid, owner))
+                db.execute(
+                    "UPDATE takes SET analysis=NULL WHERE owner=? AND json_extract(analysis, '$.baseline')=?",
+                    (owner, sid),
+                )
             return {"ok": True}
         raise ValueError()
 
     def handle(self, handler, call):
+        from providers import ProviderError
+
         if not handler.path.startswith("/studio/"):
             return False
         route = handler.path[8:]
@@ -828,6 +857,8 @@ class Studio:
             else:
                 result = self.api(owner, sid, route, json.loads(data), call)
             handler.reply(result)
+        except ProviderError as exc:
+            handler.reply({"error": str(exc)}, 502)
         except (StateError, ResearchError) as exc:
             handler.reply({"error": str(exc)}, 409)
         except (KeyError, ValueError, TypeError):

@@ -119,7 +119,12 @@ def normalize(data, existing=None):
     old = existing or {}
     target = validate_url(data.get("url") or old.get("url") or base["url"])
     selected = str(data.get("model") or old.get("model") or base["model"]).strip()
-    secret = str(data.get("key") or old.get("key") or "").strip()
+    secret = str(data.get("key") or "").strip()
+    if not secret and old.get("key"):
+        # A saved credential is scoped to the normalized endpoint it was saved for.
+        if old.get("url") != target:
+            raise ProviderError("接口地址已变更，请为新地址重新填写 API Key。")
+        secret = old["key"]
     if not 0 < len(selected) <= 120:
         raise ProviderError("请填写可用的模型名称。")
     if not 0 < len(secret) <= 2048 or "\n" in secret or "\r" in secret:

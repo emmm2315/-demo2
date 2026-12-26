@@ -455,10 +455,10 @@ export class Recorder {
     if (!this.uploads) this.uploads = this.openPromise
   }
 
-  async ensureServer() {
+  async ensureServer(signal) {
     await this.openPromise
     if (!this.connected) {
-      await studio(this.s, 'open', { version: this.s.version })
+      await studio(this.s, 'open', { version: this.s.version }, null, signal)
       this.connected = true
       this.openPromise = Promise.resolve()
       this.sync = this.openPromise

@@ -76,6 +76,23 @@ class StudioCase(unittest.TestCase):
         self.call("report", {"segments": ["corrected"], "revision": 1}, fn)
         self.assertEqual(fn.call_count, 2)
 
+    def test_deleting_baseline_clears_only_related_analysis_and_keeps_retest(self):
+        self.call("finish", {"confirmed": True, "expected": 0})
+        sid = str(uuid.uuid4())
+        self.db.begin("owner", sid, "v2")
+        self.db.close("owner", sid, {"confirmed": True, "expected": 0})
+        analyze = Mock(return_value={"summary": "复测", "findings": [], "retest": {"beforeQuote": "旧回答"}})
+        self.db.analyze("owner", sid, {"baselineId": self.sid}, analyze)
+        self.assertNotIn("baselineId", analyze.call_args.args[1])
+        def cached():
+            with self.db.db() as db:
+                return db.execute("SELECT analysis FROM takes WHERE id=?", (sid,)).fetchone()[0]
+        self.call("erase", owner="other")
+        self.assertTrue(cached())
+        self.call("erase")
+        self.assertIsNone(cached())
+        self.db.ensure("owner", sid, "sealed")
+
     def test_partial_chunks_and_recovery(self):
         self.db.append("owner", self.sid, 0, b"abc")
         self.assertTrue(self.db.append("owner", self.sid, 0, b"abc")["duplicate"])
@@ -226,6 +243,40 @@ class StudioCase(unittest.TestCase):
             self.assertEqual(again, first)
             self.assertEqual(len(calls), 1)
 
+    def test_analyst_cache_tracks_model_and_baseline_without_storing_secrets(self):
+        self.call("finish", {"confirmed": True, "expected": 0})
+        run = Mock(return_value={"summary": "ok", "findings": []})
+        config = {"kind": "saved", "provider": "custom", "model": "a", "key": "fixture-key"}
+        data = {"connection": config, "revision": 0, "retest": {"before": "旧回答"}}
+        self.call("report", data, run)
+        self.call("report", {**data, "connection": {**config, "key": "rotated"}}, run)
+        self.assertEqual(run.call_count, 1)
+        self.call("report", {**data, "connection": {**config, "analystModel": "b"}}, run)
+        self.assertEqual(run.call_count, 2)
+        self.call("report", {**data, "retest": {"before": "校对后"}}, run)
+        self.assertEqual(run.call_count, 3)
+        with self.db.db() as db:
+            value = db.execute("SELECT analysis FROM takes WHERE id=?", (self.sid,)).fetchone()[0]
+        self.assertNotIn("fixture-key", value)
+        self.assertNotIn("旧回答", value)
+
+    def test_judge_and_analyst_model_override_are_isolated(self):
+        options = {"kind": "saved", "provider": "custom", "analystModel": "deep"}
+        config = {"url": "http://localhost/v1/chat/completions", "key": "secret-test", "model": "fast"}
+        body = {"connection": options, "material": "用于核对实验结果的项目测试材料"}
+        with patch.object(server.provider_store, "get", return_value=config), patch.object(
+            server, "chat_completion", return_value='{"action":"new"}'
+        ) as chat:
+            for role, model, timeout in [("judge", "fast", 12), ("analyst", "deep", 60)]:
+                server.infer(role, body)
+                sent, messages = chat.call_args.args
+                self.assertEqual(sent["model"], model)
+                self.assertEqual(chat.call_args.kwargs["timeout"], timeout)
+                self.assertNotIn("connection", messages[1]["content"])
+                self.assertNotIn("secret-test", messages[1]["content"])
+        self.assertEqual(config["model"], "fast")
+        self.assertIn("connection", body)
+
     def test_screening_run_detects_face_and_pose_in_parallel(self):
         import screening
 
@@ -359,6 +410,22 @@ class StudioCase(unittest.TestCase):
             self.assertIn("secret-not-for-browser", raw)
             store.delete("moonshot")
             self.assertIsNone(store.active("research"))
+
+    def test_saved_provider_key_stays_with_original_endpoint(self):
+        from providers import ProviderError, ProviderStore
+        with tempfile.TemporaryDirectory() as tmp, patch("providers.chat_completion") as send:
+            store = ProviderStore(Path(tmp) / "settings.json")
+            cfg = {"preset": "custom", "url": "http://localhost:11000/v1", "model": "fast"}
+            store.save({**cfg, "key": "local-test-key"})
+            store.save({**cfg, "model": "new"})
+            self.assertEqual(store.get("custom")["key"], "local-test-key")
+            other = {**cfg, "url": "http://localhost:11001/v1"}
+            for action in (store.test, store.save):
+                with self.assertRaisesRegex(ProviderError, "重新填写"):
+                    action(other)
+            send.assert_not_called()
+            store.save({**other, "key": "new-local-key"})
+            self.assertEqual(store.get("custom")["key"], "new-local-key")
 
     def test_material_extraction_order(self):
         from slides import document

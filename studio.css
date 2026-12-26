@@ -4215,3 +4215,37 @@ button[data-pending] { cursor: progress; }
   .model-purpose button { padding: 10px; }
   .model-purpose button small { font-size: 11.5px; }
 }
+
+/* 现场决策记录与跨版本复测 */
+.analyst-choice, .retest-source, .turn-journal {
+  margin: 14px 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+.analyst-choice { display: grid; gap: 7px; background: var(--primary-soft); }
+.retest-source { max-height: 225px; overflow: auto; background: var(--paper); }
+#evidence-preview { white-space: pre-wrap; }
+.retest-board .record-row { flex-wrap: wrap; }
+.retest-board .grow { min-width: min(270px, 100%); }
+.retest-board .grow b, .retest-board .grow small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: block;
+}
+.retest-result, .retest-board, .turn-journal { min-width: 0; overflow-wrap: anywhere; }
+.turn-journal summary, .retest-board summary { color: var(--primary); font-weight: 600; cursor: pointer; }
+.turn-journal[open] summary { margin-bottom: 14px; }
+.journal-turn, .journal-event { padding: 14px 0; border-top: 1px solid var(--edge); }
+.journal-turn p, .journal-turn blockquote { margin: 8px 0; }
+.journal-turn blockquote { padding: 9px 12px; background: var(--primary-soft); border-left: 3px solid var(--primary); }
+.journal-ref { color: var(--muted); font-size: 13px; }
+.journal-event { display: grid; grid-template-columns: 185px minmax(0, 1fr); gap: 6px 16px; }
+.journal-event small { display: block; font-variant-numeric: tabular-nums; }
+@media (max-width: 680px) {
+  .journal-event { grid-template-columns: minmax(0, 1fr); }
+  .retest-board .record-row, .review-queue .record-row { flex-wrap: wrap; }
+  .review-queue .record-row .grow { flex-basis: 100%; }
+}

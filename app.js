@@ -1,3 +1,4 @@
+import { modelLabel } from './coaching.mjs'
 import {
   $,
   esc,
@@ -46,6 +47,7 @@ import {
   materialBank,
   parseHistory,
   queueFor,
+  analystConcern,
   questionGroups,
   questionState,
   norm,
@@ -78,6 +80,34 @@ const current = () => version(project)
 const bank = () => materialBank(project, docs, current())
 function savedProvider(id) {
   return (modelConfig.saved || []).find((item) => item.id === id)
+}
+// Persist only a public role selection. A temporary API key remains in page memory.
+const analystKey = 'dal-analyst-mode'
+let temporaryAnalystModel = ''
+const analystModelKey = (c) => 'dal-analyst-model:' + (c?.provider || c?.kind || 'local')
+function analystModel(c) {
+  return c?.kind === 'manual' ? temporaryAnalystModel : localStorage.getItem(analystModelKey(c)) || ''
+}
+function analystConnection(judge = settingsConnection) {
+  const mode = localStorage.getItem(analystKey) || 'follow'
+  if (mode === 'follow') return judge
+  if (mode === 'same') {
+    const name = analystModel(judge)
+    if (!name || !['saved', 'configured', 'manual'].includes(judge?.kind)) return null
+    return { ...judge, model: name, analystModel: name }
+  }
+  if (mode === 'configured' && modelConfig.environment) return { kind: 'configured', model: modelConfig.environment.model }
+  if (mode === 'codex' && modelConfig.codex === 'ready') return { kind: 'codex' }
+  const row = mode.startsWith('saved:') && savedProvider(mode.slice(6))
+  return row ? { kind: 'saved', provider: row.id, model: row.model, updated: row.updated } : null
+}
+function withModel(c) {
+  if (c?.kind === 'saved') {
+    const row = savedProvider(c.provider)
+    return row ? { ...c, model: row.model, updated: row.updated } : null
+  }
+  if (c?.kind === 'configured') return { ...c, model: modelConfig.environment?.model }
+  return c
 }
 function connectionName() {
   if (!settingsConnection) return '本地规则'
@@ -136,7 +166,8 @@ async function loadProject(id) {
 }
 async function init() {
   try {
-    const configTask = fetch('/config')
+    let loaded = false
+    const configTask = fetch('/config', { signal: AbortSignal.timeout(7000) })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null)
     projects = (await list('projects')).sort((a, b) => b.updated - a.updated)
@@ -145,7 +176,7 @@ async function init() {
       .then((caps) => {
         if (!caps || inSession()) return
         capabilities = caps
-        if (project && tab === 'home') home()
+        if (loaded && project && tab === 'home') home()
       })
       .catch(() => {})
     if (projects.length)
@@ -164,11 +195,8 @@ async function init() {
                 ? { kind: 'saved', provider: training }
                 : null
       }
-      if (!inSession() && project) {
-        header()
-        if (tab === 'home') home()
-      }
     }
+    loaded = true
     render()
     refreshStorage()
     window.addEventListener('online', refreshStorage)
@@ -497,16 +525,21 @@ async function modelModal(after, purpose = 'training') {
       ? 'saved:' + settingsConnection.provider
       : settingsConnection?.kind || (active === 'codex' ? 'codex' : savedProvider(active) ? 'saved:' + active : active === 'environment' ? 'configured' : 'local')
   if (!choices.some(([key]) => key === defaultMode)) defaultMode = research ? 'manual' : 'local'
+  const analystMode = localStorage.getItem(analystKey) || 'follow'
+  const analystChoices = [['follow', '沿用现场评委'], ['same', '同一 API，另选复盘模型'], ...choices.filter(([key]) => key !== 'manual')]
+  if (!analystChoices.some(([key]) => key === analystMode)) analystChoices.push([analystMode, '原服务不可用，暂用本地复盘'])
   const activeRow = savedProvider(active)
-  const currentLabel = active === 'codex' ? '本机 Codex' : activeRow ? activeRow.name + ' · ' + activeRow.model : active === 'environment' ? '启动环境配置' : '尚未指定'
+  const currentLabel = active === 'codex' ? '本机 Codex' : activeRow ? activeRow.name + ' · ' + activeRow.model : active === 'environment' ? '启动环境配置' : !research && (!active || active === 'local') ? '本地规则' : '尚未指定'
   modal(
     '模型与云服务',
-    `<div class="model-purpose" role="tablist" aria-label="配置用途">
-      <button type="button" data-purpose="training" class="${research ? '' : 'selected'}" aria-selected="${!research}">答辩评委<small>出题、追问与复盘</small></button>
-      <button type="button" data-purpose="research" class="${research ? 'selected' : ''}" aria-selected="${research}">研究与 Watch<small>云端理解目标、检索与观察</small></button>
+    `<div class="model-purpose" role="group" aria-label="配置用途">
+      <button type="button" data-purpose="training" class="${research ? '' : 'selected'}" aria-pressed="${!research}">答辩评委<small>现场提问与会后分析</small></button>
+      <button type="button" data-purpose="research" class="${research ? 'selected' : ''}" aria-pressed="${research}">研究与 Watch<small>云端理解目标、检索与观察</small></button>
     </div>
-    <div class="model-strategy"><span>${research ? '当前研究服务' : '当前评委服务'}</span><b>${esc(currentLabel)}</b><small>${research ? 'Watch 是后台任务，需使用 Codex 或已保存的 API；公开检索由本机服务执行。' : '建议：现场评委重视稳定追问；研究与 Watch 可选速度更快的模型，避免不必要的高配消耗。'}</small></div>
+    <div class="model-strategy"><span>${research ? '当前研究服务' : '现场评委'}</span><b>${esc(currentLabel)}</b><small>${research ? 'Watch 是后台任务，需使用 Codex 或已保存的 API；公开检索由本机服务执行。' : '每轮一次请求，同时评估上一答、选择下一问。超时自动用本地题目，连续失败两次后本场转为本地提问。'}</small></div>
     <div class="provider-list">${choices.map(([key, label, note]) => `<label class="provider"><input type="radio" name="mode" value="${key}" ${defaultMode === key ? 'checked' : ''}><span><b>${esc(label)}</b><small>${esc(note)}</small></span></label>`).join('')}</div>
+    ${research ? '' : `<label class="analyst-choice">会后分析师<select id="analyst-mode" name="analyst">${analystChoices.map(([key, label]) => opt(key, label, analystMode)).join('')}</select><small>仅在确认结束后复核，可选另一个已保存的模型。选择本地规则可关闭云端复盘。</small></label>
+    <label id="analyst-override" hidden>复盘模型名称<input name="analystModel" maxlength="120" placeholder="使用现场 API 的同一地址和密钥"><small>请填写该账号支持的完整模型名。仅会后复盘使用此模型。</small></label>`}
     <details class="api-manager" ${defaultMode === 'manual' ? 'open' : ''}><summary>API 接入、测试与密钥管理</summary>
       <div class="api-grid">
         <label>服务商<select name="preset" id="provider-preset">${config.presets.map((row) => opt(row.id, row.name, 'moonshot')).join('')}</select></label>
@@ -517,9 +550,12 @@ async function modelModal(after, purpose = 'training') {
       <div class="provider-actions"><button type="button" class="soft" id="test-provider">测试连接</button><button type="button" class="link danger-link" id="delete-provider" hidden>删除已保存配置</button><small id="provider-test" role="status">测试只发送“连接正常”，不会发送项目材料。</small></div>
       ${research ? '<small>研究与 Watch 在后台运行，API 配置会保存到本机用户目录；不会写入项目或浏览器数据库。</small>' : '<label class="tick remember-key"><input type="checkbox" id="remember-key" checked><span>保存到这台电脑<small>保存后也可用于 Watch；取消则密钥仅在当前页面使用</small></span></label>'}
     </details>
-    <div class="model-privacy">${research ? '启动研究后才会发送目标、材料摘录和公开证据。Watch 复查默认不调用模型，只有勾选“变化筛选”才追加调用。' : '选择外部模型后，会发送材料前 16000 字、必要引文、转写和统计；不发送录音录像。'}密钥只保存于本机用户目录，配置文件不进入仓库，也不会在接口响应中返回。</div>`,
+    <div class="model-privacy">${research ? '启动研究后才会发送目标、材料摘录和公开证据。Watch 复查默认不调用模型，只有勾选“变化筛选”才追加调用。' : '外部评委接收材料摘录、逐轮问答与决策日志。外部分析师在结束后接收转写、引文与统计。整改复测还会发送上次对应回答和本次选定的证据。不会发送音视频。'}密钥只保存于本机用户目录，配置文件不进入仓库，也不会在接口响应中返回。</div>`,
     async (a) => {
       let selected = a.mode
+      if (!research && a.analyst === 'same' &&
+          (['local', 'codex'].includes(selected) || !a.analystModel?.trim()))
+        throw Error('使用同一 API 的其他模型时，请先选择 API 评委并填写复盘模型名。')
       if (selected === 'manual') {
         const payload = {
           preset: a.preset,
@@ -545,6 +581,11 @@ async function modelModal(after, purpose = 'training') {
       }
       if (!research) {
         settingsConnection = selected === 'local' ? null : selected === 'manual' ? settingsConnection : selected.startsWith('saved:') ? { kind: 'saved', provider: selected.slice(6) } : { kind: selected }
+        if (a.analyst === 'same') {
+          if (settingsConnection.kind === 'manual') temporaryAnalystModel = a.analystModel.trim()
+          else localStorage.setItem(analystModelKey(settingsConnection), a.analystModel.trim())
+        }
+        localStorage.setItem(analystKey, a.analyst || 'follow')
       }
       header()
       if (!inSession() && (tab === 'home' || tab === 'review' || (tab === 'prep' && sub === 'qa'))) render(false)
@@ -555,6 +596,23 @@ async function modelModal(after, purpose = 'training') {
     'wide-modal model-modal',
   )
   document.querySelectorAll('[data-purpose]').forEach((button) => (button.onclick = () => modelModal(after, button.dataset.purpose)))
+  if (!research) {
+    const selector = $('analyst-mode')
+    const override = $('analyst-override')
+    const input = override.querySelector('input')
+    const syncOverride = () => {
+      override.hidden = selector.value !== 'same'
+      input.required = !override.hidden
+    }
+    const loadOverride = () => {
+      const mode = $('dialog-form').elements.mode.value
+      input.value = analystModel(mode.startsWith('saved:') ? { provider: mode.slice(6) } : { kind: mode })
+    }
+    selector.onchange = syncOverride
+    document.querySelectorAll('#dialog-form [name=mode]').forEach((el) => el.addEventListener('change', loadOverride))
+    loadOverride()
+    syncOverride()
+  }
   const preset = $('provider-preset')
   function fillProvider() {
     const meta = config.presets.find((row) => row.id === preset.value) || config.presets.at(-1)
@@ -562,12 +620,25 @@ async function modelModal(after, purpose = 'training') {
     $('provider-url').value = old?.url || meta.url || ''
     $('provider-model').value = old?.model || meta.model || ''
     $('provider-key').value = ''
-    $('provider-key').placeholder = old ? '已保存；留空表示不修改' : '输入对应平台的 API Key'
+    $('provider-key').placeholder = old ? '原地址可留空，修改地址需重新填写' : '输入对应平台的 API Key'
     $('provider-models').innerHTML = (meta.models || []).map((name) => `<option value="${esc(name)}"></option>`).join('')
     $('delete-provider').hidden = !old
     $('provider-test').textContent = old ? `已保存于本机 · ${old.host} · 测试不会发送项目材料。` : '测试只发送“连接正常”，不会发送项目材料。'
   }
-  preset.onchange = fillProvider
+  const manager = document.querySelector('#dialog-form .api-manager')
+  const manual = document.querySelector('#dialog-form [name=mode][value=manual]')
+  function editProvider() {
+    if (!manual.checked) manual.click()
+  }
+  manual.addEventListener('change', () => {
+    if (manual.checked) manager.open = true
+  })
+  preset.onchange = () => {
+    editProvider()
+    fillProvider()
+  }
+  for (const id of ['provider-model', 'provider-url', 'provider-key'])
+    $(id).addEventListener('input', editProvider)
   fillProvider()
   $('test-provider').onclick = async () => {
     const button = $('test-provider')
@@ -592,6 +663,9 @@ async function modelModal(after, purpose = 'training') {
     const row = savedProvider(preset.value)
     if (!row || !confirm(`删除本机保存的 ${row.name} 配置与密钥？`)) return
     await providerApi('delete', { id: row.id })
+    localStorage.removeItem(analystModelKey({ provider: row.id }))
+    if (settingsConnection?.provider === row.id) settingsConnection = null
+    if (localStorage.getItem(analystKey) === 'saved:' + row.id) localStorage.setItem(analystKey, 'local')
     await modelModal(after, purpose)
   }
 }
@@ -987,7 +1061,9 @@ async function toBooth(target = null, override = null, setup = null) {
         covered,
         first: target?.mode === 'full' ? '' : chosen,
         target,
-        connection: settingsConnection,
+        connection: withModel(settingsConnection),
+        analyst: analystConnection(withModel(settingsConnection)),
+        baseline: target?.sid ? sessions.find((x) => x.id === target.sid) : null,
         capabilities,
         setup,
         back: leave,
@@ -997,7 +1073,7 @@ async function toBooth(target = null, override = null, setup = null) {
             exit()
             unlock()
           }, settings),
-        modelSettings: (apply) => modelModal(() => apply(settingsConnection)),
+        modelSettings: (apply) => modelModal(() => apply(withModel(settingsConnection), analystConnection(withModel(settingsConnection)))),
       })
     } catch (err) {
       unlock()
@@ -1012,7 +1088,7 @@ async function toBooth(target = null, override = null, setup = null) {
     await barrier
   })
 }
-async function openReport(s, auto = false, connection = settingsConnection, focusId = null) {
+async function openReport(s, auto = false, connection = analystConnection(withModel(settingsConnection)), focusId = null) {
   await report({
     s,
     project,
@@ -1490,7 +1566,7 @@ Object.assign(actions, {
     currentMaterial = sessions.find((s) => s.id === sid)
     tab = 'review'
     header()
-    await openReport(currentMaterial, false, settingsConnection, id)
+    await openReport(currentMaterial, false, analystConnection(withModel(settingsConnection)), id)
   },
   part: (part) => go('prep', part),
   filter: (k) => {

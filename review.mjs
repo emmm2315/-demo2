@@ -1,6 +1,10 @@
+import {
+  modelLabel, modelJournal, modelMaterial, analystTurns, exportLog, logStep, verifiedFindings,
+  retestContext, verifyRetest, retestOutcome,
+} from './coaching.mjs'
 import { $, actions, btn, ib, icon, esc, clock, opt, tag, modal, date, download, toast } from './ui.mjs'
 import { slide } from './ui.mjs'
-import { replayBlob, studio, latestById, put, get, materialText } from './library.mjs'
+import { replayBlob, studio, latestById, updateSession, get } from './library.mjs'
 import {
   stats,
   sectionResults,
@@ -8,6 +12,7 @@ import {
   segmentText,
   pageAt,
   statusTitle,
+  analystConcern,
   norm,
   similar,
 } from './logic.mjs'
@@ -60,12 +65,10 @@ export function mergeAt(chapters, i) {
 }
 function issueText(s, finds, m) {
   const qa = s.segments.filter((c) => c.kind === 'qa' && !c.unanswered)
-  const answered = qa.filter(
-    (c) => c.judgment?.status === 'resolved' || (c.judgment?.status === 'project' && c.judgment.stop),
-  ).length
+  const answered = qa.filter((c) => c.judgment?.status === 'resolved' && !analystConcern(s, c)).length
   if (
     s.analysis?.summary &&
-    !s.corrected &&
+    (!s.corrected || s.analysis.revision === s.revision) &&
     !Object.keys(s.flags).length &&
     !Object.keys(s.issueFlags || {}).length
   )
@@ -173,21 +176,42 @@ export async function report({
   const audited = latestById(project, s.version)?.audit
   const mode = s.settings.mode
   async function persist() {
-    if (!connected() || !(await get('sessions', s.id))) return false
-    await put('sessions', s)
-    await update()
-    return connected()
+    return patchSession((row) => {
+      row.chapters = s.chapters
+      row.flags = s.flags
+      row.issueFlags = s.issueFlags
+    })
   }
-  // Field-level merge: re-read the stored record before writing so concurrent
-  // lanes (visual / analysis / correction) never overwrite each other's fields.
   async function patchSession(mutator) {
-    const latest = await get('sessions', s.id)
-    if (!connected() || !latest) return false
-    mutator(latest)
-    await put('sessions', latest)
+    if (!connected()) return false
+    const latest = await updateSession(s.id, mutator)
+    if (!latest || !connected()) return false
     Object.assign(s, latest)
     await update()
     return connected()
+  }
+  function journalPanel() {
+    const log = exportLog(s)
+    const actions = { new: '新题', follow: '追问', finish: '结束' }
+    const turns = log.turns.filter((t) => t.kind === 'qa')
+    return `<details class="turn-journal" id="turn-journal"><summary>问答日志 · ${turns.length} 轮 · ${log.events.length} 条事件</summary>
+      <div class="line between wrap"><small>现场评委　${esc(s.judge)}　会后分析师　${esc(s.analyst || '未记录')}　校对版本 ${s.revision || 0}</small>
+      ${btn('export-log', '导出 JSON 日志', 'soft')}</div>
+      <p>日志含原话、校对前文本与材料引文，保存在本浏览器。分享前请核对内容。</p>
+      ${log.coverage ? `<p>会后模型收到 ${log.coverage.included} / ${log.coverage.total} 个片段，其中 ${log.coverage.shortened} 个只提供节选。本机保留完整记录。</p>` : ''}
+      ${turns.map((t, i) => `<section class="journal-turn"><div class="line wrap"><b>第 ${i + 1} 轮 · ${t.parent ? '追问 ' + t.depth : '新题'}</b>
+        <small>第 ${t.page} 页 · ${esc(t.by || '未记录')} · ${esc(t.speakers.join('、'))}</small>
+        ${btn('locate-id', clock(t.from) + ' 定位', 'link', t.id)}</div>
+        <p>${esc(t.question)}</p><blockquote>${esc(t.text || (t.skipped ? '跳过' : '未作答'))}</blockquote>
+        ${t.beforeCorrection != null ? `<details><summary>查看校对前原话</summary><p>${esc(t.beforeCorrection)}</p></details>` : ''}
+        <small>${esc(t.correction || statusTitle(t.status))} · ${esc(t.reason)} ${esc(t.action)}</small>
+        ${[t.ref, t.other].filter(Boolean).map((r) => `<p class="journal-ref">${esc(r.file)} · ${esc(r.loc)}　${esc(r.quote)}</p>`).join('')}
+      </section>`).join('')}
+      <h3>端云决策记录</h3>
+      ${log.events.map((e) => `<div class="journal-event"><small>#${e.seq}　${clock(e.at)} · 校对版 ${e.revision}</small><div><b>${esc(e.event)}</b>　${esc(e.model || '')}
+        ${e.ms != null ? ' · ' + e.ms + ' ms' : ''} ${e.proposed ? ' · ' + esc(actions[e.proposed] || e.proposed) : ''}${e.chosen ? ' → ' + esc(actions[e.chosen] || e.chosen) : ''}
+        <small>${esc([e.question, e.anchor || e.quote, e.status ? statusTitle(e.status) : '', e.reason, e.action].filter(Boolean).join(' · '))}</small></div></div>`).join('') || '<p>这场旧记录没有决策事件，可通过上方问答查看原话。</p>'}
+    </details>`
   }
   function player(id, source, session) {
     if (!source)
@@ -197,6 +221,7 @@ export async function report({
   }
   function draw() {
     if (!connected()) return
+    const journalOpen = $('turn-journal')?.open
     const m = metrics(),
       findings = issues()
     const gap = s.partial
@@ -221,7 +246,7 @@ export async function report({
    ${gap}
    ${!s.synced ? `<div class="notice" id="sync-notice">本地留存，尚未完成同步。${btn('sync', '重试同步', 'link')}</div>` : ''}
    ${s.asrIncomplete ? '<div class="notice">部分转写没有完成，可回听原片后手动校对。</div>' : ''}
-   <article class="judgment"><div class="line between wrap"><span class="kicker">${s.analysis ? 'AI 分析师' : '本地复盘'} · ${qa.length} 轮问答</span>
+   <article class="judgment"><div class="line between wrap"><span class="kicker">${s.analysis?.findings?.length ? 'AI 分析师' : '本地复盘'} · ${qa.length} 轮问答</span>
     ${dualStatus}
     <span class="line">${analyzingBusy ? '<span class="busy-spinner"></span>' : ''}<small id="analysis-state" role="status">${esc(analysisNotice)}</small>
      ${!analyzingBusy && connection && s.synced ? btn('analyze', '分析师复核', 'link') : ''}</span></div>
@@ -237,6 +262,9 @@ export async function report({
       )
       .join('')}</div>
     </article>
+    ${s.analysis?.coverage && (s.analysis.coverage.included < s.analysis.coverage.total || s.analysis.coverage.shortened)
+      ? `<div class="notice">本次分析使用了转写节选，覆盖 ${s.analysis.coverage.included} / ${s.analysis.coverage.total} 个片段。完整原话请查阅问答日志。</div>` : ''}
+    ${journalPanel()}
     ${
       s.target && s.target.mode !== 'full'
         ? `<article class="compare-takes"><small class="kicker">同一训练目标 · ${esc(s.target.goal)}</small>
@@ -290,6 +318,7 @@ export async function report({
     ${details(m)}`
     bindPlayer()
     displayPage(pageAt(s, anchor))
+    if (journalOpen) $('turn-journal').open = true
     detail()
   }
   function details(m) {
@@ -574,29 +603,14 @@ export async function report({
         // Correction may land while the request is in flight; remember the
         // revision we sent so a stale reply can be discarded and re-run.
         const reqRev = s.revision
+        const invalidated = !!s.baselineInvalidated
         const m = metrics()
-        // Segments corrected since the last full analysis (older records kept a single dirtyId).
-        const dirty = [...new Set([...(s.dirty || []), ...(s.dirtyId ? [s.dirtyId] : [])])]
-        const dirtyMains = new Set(
-          s.segments.filter((c) => dirty.includes(c.id) && c.main).map((c) => c.main),
-        )
-        const segments = s.segments
-          .filter((c) => !dirty.length || dirty.includes(c.id) || dirtyMains.has(c.main))
-          .map((c) => ({
-            id: c.id,
-            question: c.q,
-            text: c.text.slice(0, 1800),
-            page: c.page + 1,
-            from: c.from,
-            to: c.to,
-            why: c.reason,
-          }))
-          .slice(0, 90)
+        const { segments, coverage } = analystTurns(s)
+        const retest = retestContext(s, previous)
         const result = await studio(s, 'report', {
-          material: materialText(docs).slice(0, 16000),
-          segments,
-          revision: s.revision,
-          connection,
+          material: modelMaterial(docs, segments.at(-1)?.page - 1, 16000),
+          contest: project.contest, version: s.versionNumber, retest, baselineId: retest ? previous.id : null,
+          journal: modelJournal(s, 36), segments, coverage, revision: s.revision, connection,
           metrics: {
             talk: m.total,
             voice: m.voice,
@@ -609,29 +623,38 @@ export async function report({
         })
         if (!connected()) return
         if (reqRev !== s.revision) continue
-        const matches = (result.findings || []).filter(
-          (f) =>
-            f.quote?.length >= 5 &&
-            segments.some((c) => c.id === f.segment && norm(c.text).includes(norm(f.quote))),
-        )
-        // A partial pass only patches findings; without a prior full report everything is rebuilt.
-        await patchSession((latest) => {
-          if (dirty.length && latest.analysis) {
-            latest.analysis.findings = [
-              ...latest.analysis.findings.filter((f) => !segments.some((x) => x.id === f.segment)),
-              ...matches,
-            ]
-          } else latest.analysis = { summary: result.summary, findings: matches }
+        const matches = verifiedFindings(result, segments)
+        const review = verifyRetest(result, retest, segments)
+        const saved = await patchSession((latest) => {
+          if (latest.revision !== reqRev || !!latest.baselineInvalidated !== invalidated) return false
+          // Never replace a local conclusion with a free-form summary lacking citations.
+          latest.analysis = {
+            summary: coverage.included === coverage.total && matches.length && typeof result.summary === 'string' &&
+              matches.length === result.findings.length && !latest.segments.some((c) =>
+                c.judgment?.status === 'project' || (c.judgment?.status === 'resolved' &&
+                  matches.some((m) => m.segment === c.id && m.type !== 'resolved')))
+              ? result.summary.slice(0, 400) : '',
+            findings: matches, retest: review, coverage, revision: reqRev,
+          }
+          latest.analyst = modelLabel(connection)
           latest.dirty = []
           delete latest.dirtyId
+          logStep(latest, latest.duration, '会后复核', {
+            model: latest.analyst, reason: '核对通过 ' + matches.length + ' 条引文。' +
+              (review ? '已关联两次回答。' : retest ? '未取得完整复测引文，保留本地判断。' : ''),
+          })
         })
-        analysisNotice = matches.length
+        if (!saved) return
+        analysisNotice = review ? '已核对复测引文。' : matches.length
           ? '已核对 ' + matches.length + ' 处引文。'
           : '分析师未返回可核对的发现，保留本地线索。'
         return
       }
     } catch (err) {
       analysisNotice = '分析未完成，保留本地结果。' + err.message
+      await patchSession((latest) => {
+        logStep(latest, latest.duration, '分析失败', { model: modelLabel(connection), reason: '保留本地结果，允许重试。' })
+      }).catch(() => {})
     } finally {
       analyzingBusy = false
       if (connected()) draw()
@@ -714,6 +737,8 @@ export async function report({
   }
   Object.assign(actions, {
     'all-takes': onBack,
+    'export-log': () => download(project.title + '-问答日志.json', new Blob(
+      [JSON.stringify(exportLog(s), null, 2)], { type: 'application/json;charset=utf-8' })),
     'remove-take': remove,
     'case-source': () => viewOrigin(selected().item.case),
     'clip-next': () => {
@@ -851,6 +876,7 @@ export async function report({
         async (a) => {
           const word = existing.map((_, i) => a['word' + i].trim())
           const who = existing.map((_, i) => a['who' + i])
+          if (existing.every((c, i) => c.text.trim() === word[i] && c.who === who[i])) return
           await patchSession((latest) => {
             const seg = latest.segments.find((x) => x.id === t.id)
             seg.before ??= seg.text
@@ -864,13 +890,18 @@ export async function report({
             seg.skipped = false
             seg.unanswered = !seg.text && seg.kind === 'qa'
             latest.segments.forEach((x, i) => {
-              if (x.kind === 'qa' && x.main === seg.main)
+              if (x.kind === 'qa' && x.main === seg.main) {
+                delete x.assessment
                 x.judgment = evaluateAnswer(x, latest.segments.slice(0, i))
+              }
             })
             latest.revision = (latest.revision || 0) + 1
             latest.dirty = [...new Set([...(latest.dirty || []), ...(latest.dirtyId ? [latest.dirtyId] : []), seg.id])]
             delete latest.dirtyId
             latest.corrected = true
+            latest.confirmation = null
+            latest.analysis = null
+            logStep(latest, latest.duration, '校对转写', { segment: seg.id, reason: '已按校对内容重算，旧分析与复测确认失效。' })
           })
           draw()
           if (connection && s.synced) analyze()
