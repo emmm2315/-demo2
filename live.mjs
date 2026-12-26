@@ -176,6 +176,11 @@ export function preview({
     visionInstallTimer = null,
     visionInstallText = ''
   let judgeFailures = 0
+  let remoteToken = '',
+    remotePollTimer = null,
+    remoteSeq = 0,
+    remotePending = false,
+    remoteInfo = null
   const invalidTokens = new Set()
   let neural = null,
     tts = null,
@@ -308,7 +313,19 @@ export function preview({
     window.removeEventListener('online', refreshConnection)
     document.removeEventListener('visibilitychange', onVisibility)
   }
+  function stopRemote(token = remoteToken) {
+    if (token) fetch('/remote/close', {
+      method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    }).catch(() => {})
+    if (token !== remoteToken) return
+    clearTimeout(remotePollTimer)
+    remoteToken = ''
+    remoteSeq = 0
+    remoteInfo = null
+  }
   function shutdown() {
+    stopRemote()
     leaving()
     releasePreview()
     deviceSeq++
@@ -1084,6 +1101,86 @@ export function preview({
     </section>`
   }
 
+  function pushRemoteState(token) {
+    const speakerNames = namesFor(settings)
+    const currentSpeakerName = s.speakers.at(-1)?.who || speakerNames[0] || ''
+    const left = remainingTime(phase === 'interrupted' ? s.duration : stamp())
+    const outline = ver.outline?.[pg] ?? deck.pages[pg]?.title ?? ''
+    return fetch('/remote/state', {
+      signal: timeoutSignal(5000),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token,
+        state: {
+          title: project.title,
+          page: pg + 1,
+          total: deck.pages.length,
+          outline,
+          speaker: currentSpeakerName,
+          speakers: speakerNames,
+          phase,
+          remaining_sec: Math.sign(left) * Math.ceil(Math.abs(left) / 1000),
+          demo_active: Boolean(s?.demos?.at(-1) && !s.demos.at(-1).to),
+        },
+      }),
+    })
+  }
+  function startRemotePolling() {
+    const token = remoteToken
+    const poll = async () => {
+      if (token !== remoteToken) return
+      try {
+        const r = await fetch(`/remote/poll?token=${encodeURIComponent(token)}&after=${remoteSeq}`, {
+          signal: timeoutSignal(5000),
+        })
+        if (token !== remoteToken) return
+        if (r.status === 403) {
+          stopRemote()
+          if (!ending) {
+            drawLive()
+            toast('手机遥控已过期，请重新配对。')
+          }
+          return
+        }
+        if (!r.ok) return
+        const data = await r.json()
+        for (const command of data.commands) {
+          if (token !== remoteToken || ending) return
+          if (command.seq <= remoteSeq) continue
+          remoteSeq = command.seq
+          const type = command.action
+          if (type === 'prev') navigate(-1)
+          if (type === 'next') navigate(1)
+          if (type === 'demo_toggle' && phase === 'talk') {
+            const marked = Boolean(s.demos.at(-1) && !s.demos.at(-1).to)
+            if (!command.value || (command.value === 'start') !== marked) $('demo-mark')?.click()
+          }
+          if (type === 'speaker') {
+            const select = $('speaker')
+            const value = command.who ?? command.speaker ?? command.value
+            if (select && value != null) {
+              const option = [...select.options].find(
+                (x) => x.value === String(value) || x.textContent === String(value),
+              )
+              if (option) {
+                select.value = option.value
+                select.dispatchEvent(new Event('change', { bubbles: true }))
+              }
+            }
+          }
+          if (type === 'end_talk' && phase === 'talk') await endTurn(false)
+        }
+        if (token === remoteToken) await pushRemoteState(token)
+      } catch {
+        // A temporary network failure should not interrupt the rehearsal.
+      } finally {
+        if (token === remoteToken) remotePollTimer = setTimeout(poll, 600)
+      }
+    }
+    poll()
+  }
+
   function drawLive() {
     const draft = $('manual-answer')?.value
     const talking = phase === 'talk'
@@ -1140,7 +1237,7 @@ export function preview({
           <span class="live-meta">${info()}</span>
         </div>
         <div class="live-clock"><span>${title}</span><strong id="time-left"></strong><small id="time-note">${qa ? '问答剩余时间' : '汇报剩余时间'}</small></div>
-        <div class="line live-right">${ib('mobile-link', '手机连接说明', 'phone')}${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
+        <div class="line live-right">${btn('remote-pair', icon('phone') + (remoteToken ? '遥控已开启' : '手机遥控'), 'soft')}${ib('mobile-link', '手机连接说明', 'phone')}${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
       </header>
       <div class="video-note" id="video-note" ${cameraLost ? '' : 'hidden'}>摄像头画面中断，麦克风与录音仍在继续，不影响语音问答。</div>
       <div class="scene ${talking ? 'scene-talk' : 'scene-qa'} ${!talking && s.zoom ? 'magnified' : ''}">
@@ -1827,6 +1924,7 @@ export function preview({
       async () => {
         if (ending) return
         ending = true
+        stopRemote()
         closeModal()
         voiceTicket++
         request++
@@ -1915,6 +2013,47 @@ export function preview({
     },
     'install-asr': installAsr,
     'install-vision': installVision,
+    'remote-pair': async () => {
+      if (remotePending || ending) return
+      if (!remoteInfo) {
+        remotePending = true
+        try {
+          const r = await fetch('/remote/session', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: timeoutSignal(6000),
+          })
+          if (!r.ok) throw Error('无法创建手机遥控会话，请检查手机服务。')
+          const info = await r.json()
+          if (ending || active?.shutdown !== shutdown) return stopRemote(info.token)
+          if (!info.lan) {
+            stopRemote(info.token)
+            return modal(
+              '手机无线翻页遥控',
+              '<p>当前服务仅限本机访问。请双击项目目录里的 <b>start-mobile.bat</b>，保持手机与电脑连接同一 Wi-Fi，再点击下方按钮获取二维码。无需退出本场练习。</p>',
+              () => {
+                closeModal()
+                return actions['remote-pair']()
+              },
+              '重新检测手机服务',
+            )
+          }
+          remoteInfo = info
+          remoteToken = info.token
+          startRemotePolling()
+          drawLive()
+        } finally {
+          remotePending = false
+        }
+      }
+      modal(
+        '手机无线翻页遥控',
+        `<div class="remote-qr"><div class="qr-box">${remoteInfo.qr}</div><div><b>扫码连接手机遥控</b><p>手机与电脑连接同一 Wi-Fi 后，扫码查看提纲、倒计时并翻页。关闭弹窗后仍可遥控。</p><small>${esc(remoteInfo.url)}</small></div></div>`,
+        () => {
+          stopRemote()
+          drawLive()
+        },
+        '断开遥控',
+      )
+    },
     devices: requestDevice,
     begin,
     prev: () => navigate(-1),

@@ -2,23 +2,28 @@ import asyncio
 import contextlib
 import datetime
 import hashlib
+import hmac
+import http.client
 import ipaddress
 import io
 import json
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import urllib.request
 import webbrowser
 import zipfile
 from collections import OrderedDict
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer as BaseServer
 from pathlib import Path
@@ -390,7 +395,21 @@ class ThreadingHTTPServer(BaseServer):
     # On Windows SO_REUSEADDR can let two local processes bind the same port.
     allow_reuse_address = os.name != "nt"
     allow_reuse_port = False
+    # A cold browser load opens more parallel module requests than the
+    # default five-entry TCP backlog, especially during HTTPS negotiation.
+    request_queue_size = 64
     secure = False
+
+    def enable_https(self, context):
+        # Perform TLS negotiation in each request thread, not the accept loop.
+        self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+        self.secure = True
+
+    def __init__(self, *args, **kwargs):
+        # Access expires with this service. The slide remote has its own, narrower token.
+        self.mobile_invite = secrets.token_urlsafe(24)
+        self.mobile_cookie = secrets.token_urlsafe(32)
+        super().__init__(*args, **kwargs)
 
 
 def _allowed_host(hostname):
@@ -559,6 +578,8 @@ def lan_info(target):
     else:
         urls = []
     local_url = f"{scheme}://{'127.0.0.1'}:{port}/"
+    if urls and getattr(server, "mobile_invite", None):
+        urls = [url + "connect?ticket=" + server.mobile_invite for url in urls]
     primary = urls[0] if urls else local_url
     image = qrcode.make(primary, image_factory=qrcode.image.svg.SvgPathImage, border=2, box_size=8)
     svg = re.sub(r"^<\?xml[^>]*\?>\s*", "", image.to_string().decode("utf-8"))
@@ -578,12 +599,11 @@ def lan_info(target):
     mobile_port = int(os.getenv("DAL_MOBILE_PORT") or 18766)
     if mobile_port == port:
         return info
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        urllib.request.HTTPSHandler(context=ssl._create_unverified_context()),
-        NoRedirect(),
-    )
     try:
+        context = ssl.create_default_context(cafile=str(Path(studio.home) / "tls" / "cert.pem"))
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect()
+        )
         with opener.open(f"https://127.0.0.1:{mobile_port}/lan-info", timeout=0.8) as res:
             peer = json.loads(res.read(262144).decode("utf-8"))
         if (
@@ -600,7 +620,64 @@ def lan_info(target):
     return info
 
 
+REMOTE_LOCK = threading.Lock()
+REMOTE_TTL = 30
+REMOTE_STATE_FIELDS = {
+    "title",
+    "page",
+    "total",
+    "outline",
+    "speaker",
+    "speakers",
+    "phase",
+    "remaining_sec",
+    "demo_active",
+}
+
+
+def _remote_session(httpd, token):
+    session = getattr(httpd, "remote_session", None)
+    if session and time.monotonic() - session["updated"] > REMOTE_TTL:
+        httpd.remote_session = session = None
+    if session and isinstance(token, str) and token.isascii() and hmac.compare_digest(token, session["token"]):
+        return session
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60
+
+    def log_message(self, fmt, *args):
+        # pythonw.exe has no stderr. A failed access log must not abort the HTTP response.
+        if sys.stderr is not None:
+            super().log_message(fmt, *args)
+
+    def log_request(self, code="-", size="-"):
+        if getattr(self, "path", "").startswith(("/remote", "/connect")):
+            return  # Pairing codes in query strings must stay out of access logs.
+        super().log_request(code, size)
+
+    def relay_remote(self, route, data=None):
+        # The phone service is a separate process. Keep one authoritative session
+        # there and forward only remote operations via the local TLS certificate.
+        port = int(os.getenv("DAL_MOBILE_PORT") or 18766)
+        origin = f"https://127.0.0.1:{port}"
+        try:
+            context = ssl.create_default_context(cafile=str(Path(studio.home) / "tls" / "cert.pem"))
+            with contextlib.closing(http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=3)) as conn:
+                conn.request("GET" if data is None else "POST", route, body=data,
+                             headers={"Origin": origin, "Content-Type": "application/json"})
+                response = conn.getresponse()
+                result = json.loads(response.read())
+                if route == "/remote/session" and response.status == 200:
+                    self.server.remote_peer_token = result["token"]
+                return self.reply(result, response.status)
+        except (OSError, ValueError, KeyError, http.client.HTTPException):
+            return self.reply({"error": "无法连接手机服务，请重新启动 start-mobile.bat。"}, 503)
+
+    def uses_remote_peer(self, token):
+        return bool(token and token == getattr(self.server, "remote_peer_token", None))
+
     def handle_one_request(self):
         try:
             super().handle_one_request()
@@ -623,11 +700,82 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLError, OSError):
             self.close_connection = True
 
+    def local_client(self):
+        return ipaddress.ip_address(self.client_address[0]).is_loopback
+
+    def mobile_access(self):
+        if self.local_client():
+            return True
+        try:
+            cookies = SimpleCookie(self.headers.get("Cookie", ""))
+            supplied = cookies["dal_mobile"].value
+            return supplied.isascii() and hmac.compare_digest(supplied, self.server.mobile_cookie)
+        except (CookieError, KeyError):
+            return False
+
+    def accept_mobile(self, ticket):
+        if not ticket.isascii() or not hmac.compare_digest(ticket, self.server.mobile_invite):
+            return self.reply({"error": "连接码失效，请重新扫描电脑上的手机连接二维码。"}, 403)
+        self.send_response(303)
+        self.send_header("Location", "/")
+        secure = "; Secure" if self.server.secure else ""
+        self.send_header("Set-Cookie", f"dal_mobile={self.server.mobile_cookie}; Path=/; HttpOnly; SameSite=Strict{secure}")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+
     def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        route = parsed.path
+        params = urllib.parse.parse_qs(parsed.query)
+        if route == "/connect":
+            return self.accept_mobile(params.get("ticket", [""])[0])
+        if route not in ("/remote", "/remote/state") and not self.mobile_access():
+            return self.reply({"error": "请从电脑端的手机连接二维码进入，服务重启后需重新扫码。"}, 403)
         if research.handle(self):
             return
-        if self.path == "/engines":
+        if route == "/engines":
             return self.reply(booth.engine_inventory())
+        if route in ("/remote/state", "/remote/poll"):
+            token = params.get("token", [""])[0]
+            if self.uses_remote_peer(token):
+                return self.relay_remote(route + "?" + urllib.parse.urlencode({"token": token, "after": params.get("after", ["0"])[0]}))
+            with REMOTE_LOCK:
+                session = _remote_session(self.server, token)
+                if not session:
+                    return self.reply({"error": "遥控配对码无效或已过期"}, 403)
+                if route == "/remote/state":
+                    return self.reply(
+                        {
+                            "ok": True,
+                            "state": dict(session["state"]),
+                            "seq": session["seq"],
+                        }
+                    )
+                try:
+                    after = int(params.get("after", ["0"])[0])
+                except (TypeError, ValueError):
+                    after = 0
+                return self.reply(
+                    {
+                        "commands": [
+                            dict(command)
+                            for command in session["commands"]
+                            if command["seq"] > after
+                        ],
+                        "seq": session["seq"],
+                    }
+                )
+        if route == "/remote":
+            body = (ROOT / "remote.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/config":
             return self.reply(training_options())
         if self.path == "/providers":
@@ -690,6 +838,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(path.read_bytes())
 
     def do_POST(self):
+        if self.path != "/remote/cmd" and not self.mobile_access():
+            self.close_connection = True
+            return self.reply({"error": "手机连接已失效，请重新扫描电脑端二维码。"}, 403)
         if research.handle(self):
             return
         if not same_origin(self):
@@ -708,6 +859,68 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 52428800:
                 raise ValueError()
             data = self.rfile.read(size)
+            if self.path == "/remote/session":
+                import qrcode
+                import qrcode.image.svg
+                info = lan_info(self)
+                if info.get("companion"):
+                    return self.relay_remote("/remote/session", b"{}")
+                token = secrets.token_urlsafe(18)
+                with REMOTE_LOCK:
+                    self.server.remote_session = dict(token=token, state={}, commands=[], seq=0, updated=time.monotonic())
+                remote_url = urllib.parse.urljoin(info["url"], "remote")
+                remote_url += "?" + urllib.parse.urlencode({"token": token})
+                image = qrcode.make(
+                    remote_url,
+                    image_factory=qrcode.image.svg.SvgPathImage,
+                    border=2,
+                    box_size=8,
+                )
+                svg = re.sub(r"^<\?xml[^>]*\?>\s*", "", image.to_string().decode("utf-8"))
+                return self.reply(
+                    {"token": token, "url": remote_url, "qr": svg, "lan": info["lan"]}
+                )
+            if self.path in ("/remote/state", "/remote/cmd", "/remote/close"):
+                payload = json.loads(data)
+                if not isinstance(payload, dict):
+                    raise ValueError()
+                token = payload.get("token", "")
+                if self.uses_remote_peer(token):
+                    return self.relay_remote(self.path, data)
+                with REMOTE_LOCK:
+                    session = _remote_session(self.server, token)
+                    if not session:
+                        return self.reply({"error": "遥控配对码无效或已过期"}, 403)
+                    if self.path == "/remote/close":
+                        self.server.remote_session = None
+                        return self.reply({"ok": True})
+                    if self.path == "/remote/state":
+                        state = payload.get("state", {})
+                        if not isinstance(state, dict):
+                            return self.reply({"error": "遥控状态格式无效"}, 400)
+                        session["state"].update(
+                            {
+                                key: state[key]
+                                for key in REMOTE_STATE_FIELDS
+                                if key in state
+                            }
+                        )
+                        session["updated"] = time.monotonic()
+                        return self.reply({"ok": True})
+                    action = payload.get("action")
+                    if action not in ("prev", "next", "speaker", "demo_toggle", "end_talk"):
+                        return self.reply({"error": "遥控指令无效"}, 400)
+                    next_seq = session["seq"] + 1
+                    command = {
+                        "seq": next_seq,
+                        "action": action,
+                        "value": str(payload.get("value", ""))[:60],
+                        "at": time.time(),
+                    }
+                    session["seq"] = next_seq
+                    session["commands"].append(command)
+                    session["commands"] = session["commands"][-60:]
+                    return self.reply({"ok": True, "seq": next_seq})
             if self.path == "/providers":
                 payload = json.loads(data)
                 if not isinstance(payload, dict):
@@ -822,15 +1035,13 @@ def launch(open_tab=False, host=None, port=None, https=None):
         raise SystemExit(
             f"端口 {port} 被旧版答练或其他程序占用。请先关闭旧的答练命令行窗口（或对应 python 进程），再重新运行 start.bat。"
         ) from e
-    http.secure = use_https
     if use_https:
-        ctx = ensure_tls_certificate()
-        http.socket = ctx.wrap_socket(http.socket, server_side=True)
+        http.enable_https(ensure_tls_certificate())
     with http:
         print("本机地址：" + address, flush=True)
         if bind_host in ("0.0.0.0", "::") or bind_host not in ("127.0.0.1", "localhost"):
             for url in lan_info(http).get("urls", []):
-                print("局域网/手机地址：" + url, flush=True)
+                print("手机配对链接（请勿公开分享）：" + url, flush=True)
             print("手机需与此电脑连接同一 Wi-Fi；Windows 防火墙提示请选择允许“专用网络”。", flush=True)
             if use_https:
                 print("自签 HTTPS 证书首次打开需在手机浏览器点“高级 → 继续前往”。", flush=True)

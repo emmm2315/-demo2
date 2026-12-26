@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f4f7fb">
+  <title>手机遥控与提词</title>
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
+  <style>
+    * { box-sizing: border-box; }
+    :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #172033; background: #f4f7fb; }
+    body { margin: 0; min-height: 100vh; }
+    main { width: min(100%, 680px); margin: auto; padding: 20px 16px calc(24px + env(safe-area-inset-bottom)); }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    h1 { font-size: 18px; margin: 0; }
+    #connection { font-size: 13px; color: #527064; }
+    #connection.error { color: #b42318; }
+    .hero, .card { background: #fff; border: 1px solid #e1e7f0; border-radius: 20px; box-shadow: 0 8px 28px #2438580a; }
+    .hero { padding: 24px; text-align: center; }
+    #title { margin: 0 0 8px; font-size: 22px; line-height: 1.35; overflow-wrap: anywhere; }
+    #phase { min-height: 22px; margin: 0; color: #526078; }
+    #remaining { margin: 16px 0 4px; font-size: clamp(56px, 18vw, 88px); line-height: 1; font-weight: 750; letter-spacing: -3px; font-variant-numeric: tabular-nums; }
+    #page { margin: 12px 0 0; color: #526078; font-size: 17px; }
+    .card { margin-top: 14px; padding: 20px; }
+    .card h2 { margin: 0 0 12px; font-size: 16px; }
+    #outline { margin: 0; padding-left: 22px; font-size: 18px; line-height: 1.75; }
+    #outline li + li { margin-top: 7px; }
+    #outline.empty { list-style: none; padding: 0; color: #8993a5; }
+    #speakers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    #speaker-card[hidden] { display: none; }
+    button { appearance: none; border: 0; border-radius: 15px; min-height: 54px; padding: 13px 16px; background: #e9eef7; color: #172033; font: inherit; font-weight: 650; touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent; }
+    button:active { transform: scale(.98); filter: brightness(.96); }
+    button:disabled { opacity: .5; }
+    .speaker.active { color: #fff; background: #3563d9; }
+    .navigation { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+    .navigation button { min-height: 76px; font-size: 20px; }
+    .navigation .next { color: #fff; background: #3563d9; }
+    #demo { width: 100%; margin-top: 12px; min-height: 62px; color: #174d38; background: #dcf5e8; font-size: 17px; }
+    #demo.active { color: #8a3216; background: #fff0df; }
+    #message { min-height: 22px; margin: 14px 4px 0; color: #b42318; text-align: center; font-size: 14px; }
+    @media (prefers-reduced-motion: reduce) { button:active { transform: none; } }
+  </style>
+</head>
+<body>
+<main>
+  <header><h1>手机遥控与提词</h1><span id="connection" role="status">正在连接…</span></header>
+  <section class="hero">
+    <h2 id="title">等待主屏状态</h2>
+    <p id="phase">尚未收到项目数据</p>
+    <div id="remaining">--:--</div>
+    <p id="page">第 - / - 页</p>
+  </section>
+  <section class="card">
+    <h2>当前页讲解提纲</h2>
+    <ul id="outline" class="empty"><li>主屏同步后，在这里查看提词内容</li></ul>
+  </section>
+  <section class="card" id="speaker-card" hidden>
+    <h2>发言人一键切换</h2>
+    <div id="speakers"></div>
+  </section>
+  <div class="navigation">
+    <button id="prev" type="button" disabled>上一页</button>
+    <button id="next" class="next" type="button" disabled>下一页</button>
+  </div>
+  <button id="demo" type="button" disabled>标记演示开始</button>
+  <p id="message" role="alert"></p>
+</main>
+<script>
+  const token = new URLSearchParams(location.search).get("token") || "";
+  const byId = id => document.getElementById(id);
+  let pollTimer;
+  let polling = false;
+  let demoActive = false;
+
+  function showError(text) {
+    byId("message").textContent = text;
+    byId("connection").textContent = "连接不可用";
+    byId("connection").className = "error";
+    ["prev", "next", "demo"].forEach(id => { byId(id).disabled = true; });
+    byId("speakers").querySelectorAll("button").forEach(button => { button.disabled = true; });
+  }
+
+  function expirePairing() {
+    clearInterval(pollTimer);
+    render({});
+    showError("遥控配对码无效或已过期，请在电脑端重新生成扫码配对。");
+  }
+
+  function showConnected() {
+    byId("message").textContent = "";
+    byId("connection").textContent = "已连接主屏";
+    byId("connection").className = "";
+  }
+
+  function timeText(value) {
+    const seconds = Number(value);
+    if (!Number.isFinite(seconds)) return "--:--";
+    const whole = Math.ceil(Math.abs(seconds));
+    return (seconds < 0 ? '+' : '') + String(Math.floor(whole / 60)).padStart(2, "0") + ":" + String(whole % 60).padStart(2, "0");
+  }
+
+  function outlineItems(outline, page) {
+    let current = outline;
+    if (Array.isArray(outline) && outline.length && outline.every(item => item && typeof item === "object" && !Array.isArray(item))) {
+      const matched = outline.find(item => Number(item.page) === page);
+      if (matched) current = matched;
+      else if (outline[page - 1]) current = outline[page - 1];
+    } else if (Array.isArray(outline) && outline[page - 1] && typeof outline[page - 1] === "object") {
+      current = outline[page - 1];
+    }
+    if (current && !Array.isArray(current) && typeof current === "object") {
+      current = current.items ?? current.points ?? current.outline ?? current.lines ?? current.text ?? current.title ?? [];
+    }
+    if (typeof current === "string") return current.split(/\n+/).map(item => item.trim()).filter(Boolean);
+    if (!Array.isArray(current)) return [];
+    return current.map(item => typeof item === "string" ? item : item?.text ?? item?.title ?? item?.label ?? "").filter(Boolean);
+  }
+
+  function renderSpeakers(state) {
+    const speakers = Array.isArray(state.speakers) ? state.speakers : [];
+    byId("speaker-card").hidden = speakers.length < 2 || !["talk", "answer"].includes(state.phase);
+    const container = byId("speakers");
+    container.replaceChildren();
+    speakers.forEach((speaker, index) => {
+      const value = String(speaker?.id ?? speaker?.name ?? speaker ?? index);
+      const name = String(speaker?.name ?? speaker?.label ?? speaker ?? `发言人 ${index + 1}`);
+      const current = String(state.speaker ?? "");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "speaker" + (current === value || current === name ? " active" : "");
+      button.setAttribute("aria-pressed", String(current === value || current === name));
+      button.textContent = name;
+      button.addEventListener("click", () => sendCommand("speaker", value));
+      container.appendChild(button);
+    });
+  }
+
+  function render(state) {
+    const page = Number(state.page) || 0;
+    const total = Number(state.total) || 0;
+    const phases = { talk: "项目汇报", answer: "回答评委", asking: "评委提问", preparing: "正在整理", interrupted: "录制中断", error: "等待重试", preview: "演示准备", "ready-to-end": "准备结束" };
+    byId("title").textContent = state.title || "未命名项目";
+    byId("phase").textContent = phases[state.phase] || state.phase || "演示准备";
+    byId("remaining").textContent = timeText(state.remaining_sec);
+    byId("page").textContent = `第 ${page || "-"} / ${total || "-"} 页`;
+    const canNavigate = ["talk", "asking", "answer", "ready-to-end"].includes(state.phase);
+    byId("prev").disabled = !canNavigate || page <= 1;
+    byId("next").disabled = !canNavigate || !page || page >= total;
+    byId("demo").disabled = state.phase !== "talk" || !page || !total;
+    const items = outlineItems(state.outline, page);
+    const outline = byId("outline");
+    outline.replaceChildren();
+    outline.className = items.length ? "" : "empty";
+    (items.length ? items : ["本页暂无提纲"]).forEach(text => {
+      const item = document.createElement("li");
+      item.textContent = text;
+      outline.appendChild(item);
+    });
+    demoActive = Boolean(state.demo_active);
+    byId("demo").textContent = demoActive ? "标记演示结束" : "标记演示开始";
+    byId("demo").className = demoActive ? "active" : "";
+    renderSpeakers(state);
+  }
+
+  async function poll() {
+    if (!token || polling) return;
+    polling = true;
+    try {
+      const response = await fetch("/remote/state?token=" + encodeURIComponent(token), { cache: "no-store", signal: AbortSignal.timeout?.(5000) });
+      if (response.status === 403) {
+        expirePairing();
+        return;
+      }
+      if (!response.ok) throw new Error("network");
+      const data = await response.json();
+      showConnected();
+      render(data.state || {});
+    } catch (_) {
+      showError("与电脑主屏的连接已断开，请确认手机和电脑处于同一局域网，正在自动重试。");
+    } finally {
+      polling = false;
+    }
+  }
+
+  async function sendCommand(action, value = "") {
+    if (!token) return;
+    navigator.vibrate?.(18);
+    try {
+      const response = await fetch("/remote/cmd", {
+        method: "POST", signal: AbortSignal.timeout?.(5000),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, action, value })
+      });
+      if (response.status === 403) {
+        expirePairing();
+        return;
+      }
+      if (!response.ok) throw new Error("network");
+      showConnected();
+    } catch (_) {
+      showError("指令未送达，请检查局域网连接后重试。");
+    }
+  }
+
+  byId("prev").addEventListener("click", () => sendCommand("prev"));
+  byId("next").addEventListener("click", () => sendCommand("next"));
+  byId("demo").addEventListener("click", () => sendCommand("demo_toggle", demoActive ? "end" : "start"));
+  if (!token) showError("链接中缺少遥控配对码，请在电脑端重新生成并扫码。");
+  else { poll(); pollTimer = setInterval(poll, 800); }
+</script>
+</body>
+</html>

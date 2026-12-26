@@ -398,6 +398,126 @@ def text_review_run(browser, base):
         context.close()
 
 
+def remote_run(browser, base):
+    context = browser.new_context(viewport={"width": 1366, "height": 900})
+    mobile_context = browser.new_context(viewport={"width": 375, "height": 812}, ignore_https_errors=True)
+    errors = []
+    try:
+        desktop = context.new_page()
+        desktop.set_default_timeout(6500)
+        desktop.on("pageerror", lambda error: errors.append(f"desktop: {error}"))
+        desktop.goto(base, wait_until="domcontentloaded")
+        with desktop.expect_file_chooser() as chooser:
+            desktop.locator("[data-op=new-file]").first.click()
+        chooser.value.set_files([fixture("docx"), fixture("pptx")])
+        desktop.locator("#create").click()
+        desktop.locator("#modal-submit").click()
+        desktop.wait_for_selector("#panel", state="hidden")
+        desktop.locator("#navigation [data-key=prep]").click()
+        desktop.locator("[data-key=outline]").click()
+        desktop.locator("#outline-form input").first.fill("第一张的提词")
+        desktop.locator("#outline-form input").last.fill("第二张的提词")
+        desktop.click("#outline-form button.primary")
+        desktop.locator("[data-op=direct]:visible").first.click()
+        desktop.wait_for_selector("#capture-mode")
+        desktop.select_option("#capture-mode", "text")
+        if desktop.locator("#read-q").is_checked():
+            desktop.uncheck("#read-q")
+        desktop.select_option("#people", "2")
+        desktop.fill("#talk-limit", "4")
+        desktop.check("#consent")
+        desktop.locator("#begin-take").click()
+        desktop.wait_for_selector("#page-select")
+        with patch.dict(os.environ, {"DAL_MOBILE_PORT": "1"}):
+            desktop.locator('[data-op="remote-pair"]').click()
+            desktop.wait_for_selector("#modal-submit")
+            assert "重新检测手机服务" in desktop.inner_text("#modal-submit")
+            assert "遥控已开启" not in desktop.inner_text(".live-right")
+        with desktop.expect_response(
+            lambda response: response.url.endswith("/remote/session") and response.request.method == "POST"
+        ) as pending:
+            desktop.click("#modal-submit")
+        session = pending.value.json()
+        assert session["lan"] and session["url"].startswith("https://127.0.0.1:")
+        desktop.wait_for_selector(".remote-qr svg")
+        desktop.keyboard.press("Escape")
+
+        mobile = mobile_context.new_page()
+        mobile.on("pageerror", lambda error: errors.append(f"mobile: {error}"))
+        mobile.on("requestfailed", lambda req: errors.append(f"module failed: {req.url.split('?')[0]}") if req.resource_type == "script" else None)
+        mobile.goto(f"{base}/remote", wait_until="domcontentloaded")
+        assert "缺少遥控配对码" in mobile.locator("#message").inner_text()
+        mobile.goto(f"{base}/remote?token=invalid", wait_until="domcontentloaded")
+        mobile.wait_for_function("document.querySelector('#message').textContent.includes('无效或已过期')")
+        assert mobile.locator("#next").is_disabled() and mobile.locator("#demo").is_disabled()
+        mobile.set_default_timeout(8000)
+        # A remote-only QR never grants the full mobile workspace.
+        mobile.goto(session["url"], wait_until="domcontentloaded")
+        for route in ("/providers", "/config", "/lan-info"):
+            assert mobile.evaluate("async url => (await fetch(url)).status", route) == 403
+        assert mobile.evaluate("async () => (await fetch('/remote/session', {method:'POST', body:'{}'})).status") == 403
+        mobile.wait_for_function("document.querySelector('#page').textContent.includes('第 1 / 2')")
+        assert mobile.locator("#connection").inner_text() == "已连接主屏"
+        assert mobile.locator("#prev").is_disabled() and not mobile.locator("#next").is_disabled()
+        assert mobile.inner_text("#outline") == "第一张的提词"
+        first_time = mobile.inner_text("#remaining")
+        assert first_time == "04:00" or first_time.startswith("03:"), first_time
+        mobile.wait_for_function("t => document.querySelector('#remaining').textContent !== t", arg=first_time)
+        mobile.locator("#speakers button").last.click()
+        desktop.wait_for_function("document.querySelector('#speaker').value === '2'")
+        mobile.locator("#next").click()
+        desktop.wait_for_function("document.querySelector('#page-select')?.value === '1'")
+        mobile.wait_for_function("document.querySelector('#page').textContent.includes('第 2 / 2')")
+        assert mobile.inner_text("#outline") == "第二张的提词"
+        assert mobile.locator("#next").is_disabled() and not mobile.locator("#prev").is_disabled()
+        mobile.locator("#prev").click()
+        desktop.wait_for_function("document.querySelector('#page-select')?.value === '0'")
+        mobile.wait_for_function("document.querySelector('#page').textContent.includes('第 1 / 2')")
+        mobile.locator("#demo").click()
+        mobile.wait_for_function("document.querySelector('#demo').textContent.includes('结束')")
+        mobile.locator("#demo").click()
+        mobile.wait_for_function("document.querySelector('#demo').textContent.includes('开始')")
+        for width in (375, 390):
+            mobile.set_viewport_size({"width": width, "height": 812})
+            assert mobile.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
+        desktop.fill("#manual-answer", "我们的准确率是99%。")
+        desktop.click("#end-talk")
+        desktop.wait_for_selector("#question")
+        question = desktop.inner_text("#question")
+        assert "96%" in question and "99%" in question, question
+        mobile.wait_for_function("document.querySelector('#phase').textContent === '回答评委'")
+        assert mobile.locator("#demo").is_disabled()
+        desktop.fill("#manual-answer", "99% 是预期结果，我们尚未验证。")
+        desktop.click("#reply")
+        desktop.wait_for_function("q => document.querySelector('#question') && document.querySelector('#question').innerText !== q", arg=question)
+        desktop.click("#end-defense")
+        desktop.click("#modal-submit")
+        mobile.wait_for_function("document.querySelector('#message').textContent.includes('无效或已过期')")
+        assert mobile.locator("#next").is_disabled()
+        assert "第一张的提词" not in mobile.inner_text("#outline")
+        info = desktop.evaluate("async () => (await fetch('/lan-info')).json()")
+        assert "/connect?ticket=" in info["url"] and info["url"] != session["url"]
+        assert mobile.goto(info["url"].split("?")[0] + "?ticket=expired").status == 403
+        landing = mobile.goto(info["url"])
+        assert landing.status == 200, (landing.status, mobile.inner_text("body")[:150])
+        mobile.wait_for_selector("#create")
+        assert "ticket=" not in mobile.url and "dal_mobile" not in mobile.evaluate("document.cookie")
+        assert mobile.evaluate("async () => (await fetch('/capabilities')).status") == 200
+        # Repeated cold module loads must not lose a dependency to TLS backlog pressure.
+        for _ in range(5):
+            assert mobile.reload().status == 200
+            mobile.wait_for_selector("#create")
+        desktop.wait_for_selector("#assessment")
+        assert "给出了具体说明" not in desktop.inner_text(".judgment")
+        desktop.locator(".problem").filter(has_text="数据尚未验证").click()
+        citations = desktop.locator("#assessment .cite").all_inner_texts()
+        assert any("96%" in c for c in citations) and any("99%" in c for c in citations), citations
+        assert not errors, errors
+    finally:
+        mobile_context.close()
+        context.close()
+
+
 if __name__ == "__main__":
     with (
         tempfile.TemporaryDirectory() as tmp,
@@ -441,9 +561,26 @@ if __name__ == "__main__":
                 base = f"http://127.0.0.1:{http.server_port}"
                 run(browser, base)
                 text_review_run(browser, base)
+                # Advertise a LAN companion while keeping TLS bound to loopback for the test.
+                class PhoneHandler(server.Handler):
+                    def local_client(self):
+                        # Browser requests stand in for the phone, the local relay stays trusted.
+                        return not self.headers.get("User-Agent", "").startswith("Mozilla/")
+
+                with server.ThreadingHTTPServer(("127.0.0.1", 0), PhoneHandler) as phone:
+                    phone.enable_https(server.ensure_tls_certificate())
+                    phone.server_address = ("0.0.0.0", phone.server_port)
+                    threading.Thread(target=phone.serve_forever, daemon=True).start()
+                    try:
+                        with patch.dict(os.environ, {"DAL_MOBILE_PORT": str(phone.server_port)}), patch.object(
+                            server, "lan_addresses", return_value=["127.0.0.1"]
+                        ):
+                            remote_run(browser, base)
+                    finally:
+                        phone.shutdown()
             finally:
                 browser.close()
                 http.shutdown()
     print(
-        "PASS: both routes, consent, recording, multi-speaker questions, seeking, report, practice, versions, offline sync, deletion, Watch"
+        "PASS: both routes, consent, recording, multi-speaker questions, seeking, report, practice, versions, offline sync, deletion, Watch, phone remote"
     )

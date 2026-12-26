@@ -145,7 +145,7 @@ export async function showMobileModal() {
       ${
         info.lan
           ? `<div class="qr-box">${info.qr}</div>
-             <p class="center-note"><b>手机相机扫码进入</b><small>所有地址：${info.urls.map((u) => esc(u)).join('　')}</small></p>
+             <p class="center-note"><b>手机相机扫码进入 · 请勿分享配对码</b><small>所有地址：${info.urls.map((u) => esc(u)).join('　')}</small></p>
              <div class="copy-url"><input id="lan-url-input" readonly value="${esc(info.url)}" aria-label="局域网访问地址">${btn('copy-lan-url', '复制地址', 'soft')}</div>`
           : `<div class="code-box">python -B server.py --lan --https --open --port 18766</div>
              <p>或在 Windows 文件夹中直接双击 <b>start-mobile.bat</b>（默认独立端口 18766，不影响电脑上的 18765 本机服务）。启动后再次打开本弹窗，这里会直接显示可扫的 HTTPS 二维码。</p>`
@@ -153,7 +153,7 @@ export async function showMobileModal() {
       <ol class="mobile-steps">
         <li><b>连接同一 Wi-Fi</b><span>手机与这台电脑需在同一局域网；Windows 防火墙提示出现时勾选“专用网络”并允许。${info.companion ? '当前二维码指向独立运行的手机 HTTPS 服务（端口 ' + esc(info.port) + '）。' : ''}</span></li>
         <li><b>首次打开信任证书</b><span>${info.lan && httpsReady ? '本服务使用本机自签证书，手机浏览器首次打开请点“高级 → 继续前往”。' : '手机浏览器只允许 HTTPS（或电脑本机 localhost）页面调用麦克风，因此手机模式默认开启 HTTPS。'}</span></li>
-        <li><b>在手机直接导入材料</b><span>项目列表保存在各自浏览器中，手机与电脑不共享页面内的项目库；请在手机页面直接上传 PPT/PDF 或粘贴文字后开始练习。</span></li>
+        <li><b>在手机直接导入材料</b><span>手机项目库独立，需在手机上导入材料。扫码会授权这台手机使用本机配置的服务，手机服务重启后需重新扫码。仅翻页请使用答辩现场的“手机遥控”。</span></li>
       </ol>
     </div>`,
   )

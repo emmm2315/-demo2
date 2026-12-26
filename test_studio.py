@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -749,15 +750,17 @@ class StudioCase(unittest.TestCase):
         # A running LAN HTTPS companion on DAL_MOBILE_PORT is surfaced with its HTTPS QR.
         tls_http = server.ThreadingHTTPServer(("0.0.0.0", 0), server.Handler)
         self.addCleanup(tls_http.server_close)
-        tls_http.secure = True
         with patch.object(server, "studio", self.db):
-            tls_http.socket = server.ensure_tls_certificate().wrap_socket(
-                tls_http.socket, server_side=True
-            )
+            tls_http.enable_https(server.ensure_tls_certificate())
         thread = threading.Thread(target=tls_http.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(tls_http.shutdown)
-        with patch.dict(os.environ, {"DAL_MOBILE_PORT": str(tls_http.server_port)}):
+        # A speculative connection without a handshake must not block other clients.
+        with (
+            patch.dict(os.environ, {"DAL_MOBILE_PORT": str(tls_http.server_port)}),
+            patch.object(server, "studio", self.db),
+            socket.create_connection(("127.0.0.1", tls_http.server_port), timeout=3),
+        ):
             found = server.lan_info(http)
         self.assertTrue(found["lan"])
         self.assertEqual(found["scheme"], "https")
@@ -1051,6 +1054,74 @@ class EngineRemoteBenchmarkTests(unittest.TestCase):
             self.assertIsInstance(engine["size_mb"], float)
             self.assertIn("install_url", engine)
             self.assertIn("status_url", engine)
+
+    def test_mobile_remote_pairing_state_and_commands(self):
+        with patch.object(
+            server_module,
+            "lan_info",
+            return_value={"url": self.origin + "/", "lan": True},
+        ):
+            status, session = self.request("POST", "/remote/session", {})
+        self.assertEqual(status, 200, session)
+        self.assertEqual(len(session["token"]), 24)
+        self.assertIn("remote?token=", session["url"])
+        self.assertIn("<svg", session["qr"])
+        self.assertTrue(session["lan"])
+        token = session["token"]
+
+        state = {
+            "title": "软创冲刺",
+            "page": 2,
+            "total": 8,
+            "outline": ["端侧识别", "无线遥控"],
+            "speaker": "小王",
+            "speakers": ["小王", "小李"],
+            "phase": "现场演示",
+            "remaining_sec": 95,
+            "demo_active": True,
+            "ignored": "不下发",
+        }
+        status, result = self.request(
+            "POST", "/remote/state", {"token": token, "state": state}
+        )
+        self.assertEqual((status, result), (200, {"ok": True}))
+        query = urllib.parse.urlencode({"token": token})
+        status, result = self.request("GET", "/remote/state?" + query)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["state"]["title"], "软创冲刺")
+        self.assertEqual(result["state"]["page"], 2)
+        self.assertNotIn("ignored", result["state"])
+
+        status, result = self.request(
+            "POST", "/remote/cmd", {"token": token, "action": "next", "value": "3"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["seq"], 1)
+        status, result = self.request("GET", "/remote/poll?" + query + "&after=0")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["seq"], 1)
+        self.assertEqual(result["commands"][0]["action"], "next")
+        self.assertEqual(result["commands"][0]["value"], "3")
+
+        status, result = self.request("GET", "/remote/state?token=wrong-token")
+        self.assertEqual(status, 403)
+        self.assertEqual(result["error"], "遥控配对码无效或已过期")
+        status, _ = self.request(
+            "POST", "/remote/cmd", {"token": "wrong-token", "action": "prev"}
+        )
+        self.assertEqual(status, 403)
+
+    def test_remote_expiry_and_close(self):
+        with patch.object(server, "lan_info", return_value={"url": self.origin + "/", "lan": False}):
+            _, first = self.request("POST", "/remote/session", {})
+            _, second = self.request("POST", "/remote/session", {})
+            self.assertEqual(self.request("POST", "/remote/close", {"token": first["token"]})[0], 403)
+            self.assertEqual(self.request("POST", "/remote/close", {"token": second["token"]})[0], 200)
+            self.assertEqual(self.request("GET", "/remote/state?token=" + second["token"])[0], 403)
+            _, third = self.request("POST", "/remote/session", {})
+            self.httpd.remote_session["updated"] -= server.REMOTE_TTL + 1
+            self.assertEqual(self.request("POST", "/remote/cmd", {"token": third["token"], "action": "next"})[0], 403)
+            self.assertIsNone(self.httpd.remote_session)
 
     def test_benchmark_report_markdown(self):
         report = {
