@@ -1,4 +1,4 @@
-"""Offline, real-speech browser test for defence voice Q&A.
+"""Offline, real-speech browser test for hands-free defence voice Q&A.
 
 Uses Windows SAPI (local, offline) to synthesise Mandarin clips, feeds them through
 a real MediaStream into Web Audio / AudioWorklet, and checks live local Whisper
@@ -35,7 +35,7 @@ from research.service import Service
 from smoke import fixture
 
 CLIPS = {
-    "talk": "我们采用检索增强生成技术，将回答准确率从百分之八十五提升到百分之九十六。",
+    "talk": "我们采用检索增强生成技术，将回答准确率从百分之八十五提升到百分之九十六。以上就是我的汇报，感谢各位评委。",
     "a1": "准确率提升来自一千二百个样本的对照实验，测试环境保持一致。",
     "a2": "我们设置了对照组，只比较相同任务下的测试结果，并且重复测量了三次。",
     "a3": "数据来源是团队自己的实测记录，不是引用论文里的数字。",
@@ -250,39 +250,36 @@ def run(browser, base, clips):
     t.evaluate("names => window.__loadClips(names)", list(clips.keys()))
     t.wait_for_function("Object.keys(window.__clips).length === 4")
 
-    t.click("#end-talk")
-    t.wait_for_selector("#question")
-    t.wait_for_selector("#voice-panel")
+    # From the first word of the talk to the third answer, hands off the UI.
+    assert not t.locator("#live-transcript-text").count()
+    t.evaluate("() => window.__speakClip('talk')")
+    try:
+        t.wait_for_selector("#question", timeout=30000)
+    except Exception:
+        print("TALK FAILED", t.evaluate("async () => (await (await import('./library.mjs')).list('sessions'))[0].segments"), flush=True)
+        raise
 
     recognized_live = []
-    qa_texts = []
     for name in ("a1", "a2", "a3"):
-        if not t.locator("#question").count():
-            break
+        t.wait_for_selector("#reply", state="attached")
         old_q = t.text_content("#question")
+        assert not t.locator("#live-transcript-text, #tts-wave, #live-asr-state").count()
+        assert "本机日志" not in t.inner_text("#theater")
+        assert not t.locator(".stage-material").is_visible()
         t.evaluate("n => window.__speakClip(n)", name)
-        # Live text must arrive while the user is still in the answer phase (before #reply).
-        t.wait_for_function(
-            """() => {
-                const box = document.querySelector('#live-transcript-text')
-                return box && !box.classList.contains('placeholder') && box.textContent.trim().length >= 4
-            }""",
-            timeout=25000,
-        )
-        live_text = t.inner_text("#live-transcript-text")
-        assert len(live_text) <= 120, f"unexpected runaway transcript: {live_text}"
-        recognized_live.append(live_text)
         if name == "a1":
             t.evaluate("() => window.__dropCamera()")
             t.wait_for_selector("#video-note:visible")
-            assert t.locator("#question").count() == 1, "camera drop must not abort Q&A"
-            assert t.is_visible("#reply")
-        t.click("#reply")
         t.wait_for_function(
-            "(prev) => (document.querySelector('#reply') && document.querySelector('#question')?.textContent !== prev) || document.querySelector('.procedural-actions [data-op=end-defense]')",
+            "(prev) => (document.querySelector('#reply') && document.querySelector('#question')?.textContent !== prev) || document.querySelector('#assessment')",
             arg=old_q,
             timeout=30000,
         )
+        latest = t.evaluate("async () => (await (await import('./library.mjs')).list('sessions'))[0]")
+        answers = [x["text"] for x in latest["segments"] if x["kind"] == "qa" and x["text"].strip()]
+        recognized_live.append(answers[-1])
+        if t.locator("#assessment").count():
+            break
 
     history = t.evaluate(
         """async()=>{ const {list}=await import('./library.mjs'); return list('sessions') }"""
@@ -291,6 +288,9 @@ def run(browser, base, clips):
     s = history[0]
     qa = [x for x in s["segments"] if x["kind"] == "qa"]
     asr_cues = [c for c in s["cues"] if c["source"] == "asr"]
+    assert s["settings"]["autoAdvance"]
+    events = [event["event"] for event in s["journal"]]
+    assert events.count("自动结束汇报") == 1 and events.count("自动提交回答") >= 2, events
     assert s.get("deviceNotes") and not s.get("interrupted"), s.get("deviceNotes")
     assert s["settings"]["asr"] is True, "transcription must remain enabled after answers"
     assert not s.get("asrIncomplete"), s.get("asrIncomplete")
@@ -377,4 +377,4 @@ if __name__ == "__main__":
                     browser.close()
                 http.shutdown()
         booth.ASR_WORKER.close()
-    print("PASS: offline real-speech live ASR, multi-turn voice Q&A, and camera-drop resilience")
+    print("PASS: offline Whisper, automatic presentation and answer turns, and camera-drop resilience")

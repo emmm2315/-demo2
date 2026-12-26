@@ -309,7 +309,7 @@ function newProject() {
   <h2>四步完成一次高质量演练</h2>
   <ol class="spec-list">${[
     ['原文与口径快照', '每次材料更新保留版本，评委问题能回到原文核对。'],
-    ['限时汇报与语音问答', '评委语音提问，你直接开口回答，实时转写文字。'],
+    ['限时汇报与语音问答', '开启免按键演练，汇报和回答结束后自动接续。'],
     ['连续追问与数据核对', '评委根据你的回答决定是否追问、换角度或结束。'],
     ['回放定位与针对重练', '复盘逐句原话与时间轴，支持单题重答和章节重讲。'],
   ]
@@ -541,7 +541,7 @@ async function modelModal(after, purpose = 'training') {
       <button type="button" data-purpose="training" class="${research ? '' : 'selected'}" aria-pressed="${!research}">答辩评委<small>现场提问与会后分析</small></button>
       <button type="button" data-purpose="research" class="${research ? 'selected' : ''}" aria-pressed="${research}">研究与 Watch<small>云端理解目标、检索与观察</small></button>
     </div>
-    <div class="model-strategy"><span>${research ? '当前研究服务' : '现场评委'}</span><b>${esc(currentLabel)}</b><small>${research ? 'Watch 是后台任务，需使用 Codex 或已保存的 API；公开检索由本机服务执行。' : '每轮一次请求，同时评估上一答、选择下一问。超时自动用本地题目，连续失败两次后本场转为本地提问。'}</small></div>
+    <div class="model-strategy"><span>${research ? '当前研究服务' : '现场评委'}</span><b>${esc(currentLabel)}</b><small>${research ? 'Watch 是后台任务，需使用 Codex 或已保存的 API；公开检索由本机服务执行。' : '免按键模式会在发言停顿后判断是否说完，确认时一并准备下一问。持续发言可能触发多次判断，连续两次调用失败后由本机接管。'}</small></div>
     <div class="provider-list">${choices.map(([key, label, note]) => `<label class="provider"><input type="radio" name="mode" value="${key}" ${defaultMode === key ? 'checked' : ''}><span><b>${esc(label)}</b><small>${esc(note)}</small></span></label>`).join('')}</div>
     ${research ? '' : `<label class="analyst-choice">会后分析师<select id="analyst-mode" name="analyst">${analystChoices.map(([key, label]) => opt(key, label, analystMode)).join('')}</select><small>仅在确认结束后复核，可选另一个已保存的模型。选择本地规则可关闭云端复盘。</small></label>
     <label id="analyst-override" hidden>复盘模型名称<input name="analystModel" maxlength="120" placeholder="使用现场 API 的同一地址和密钥"><small>请填写该账号支持的完整模型名。仅会后复盘使用此模型。</small></label>`}
@@ -555,7 +555,7 @@ async function modelModal(after, purpose = 'training') {
       <div class="provider-actions"><button type="button" class="soft" id="test-provider">测试连接</button><button type="button" class="link danger-link" id="delete-provider" hidden>删除已保存配置</button><small id="provider-test" role="status">测试只发送“连接正常”，不会发送项目材料。</small></div>
       ${research ? '<small>研究与 Watch 在后台运行，API 配置会保存到本机用户目录；不会写入项目或浏览器数据库。</small>' : '<label class="tick remember-key"><input type="checkbox" id="remember-key" checked><span>保存到这台电脑<small>保存后也可用于 Watch；取消则密钥仅在当前页面使用</small></span></label>'}
     </details>
-    <div class="model-privacy">${research ? '启动研究后才会发送目标、材料摘录和公开证据。Watch 复查默认不调用模型，只有勾选“变化筛选”才追加调用。' : '外部评委接收材料摘录、逐轮问答与决策日志。外部分析师在结束后接收转写、引文与统计。整改复测还会发送上次对应回答和本次选定的证据。不会发送音视频。'}密钥只保存于本机用户目录，配置文件不进入仓库，也不会在接口响应中返回。</div>`,
+    <div class="model-privacy">${research ? '启动研究后才会发送目标、材料摘录和公开证据。Watch 复查默认不调用模型，只有勾选“变化筛选”才追加调用。' : '外部评委接收材料摘录、逐轮问答与决策日志。免按键模式下，停顿时也会发送当前转写用于判断。外部分析师在结束后接收转写、引文与统计。整改复测还会发送上次对应回答和本次选定的证据。不会发送音视频。'}密钥只保存于本机用户目录，配置文件不进入仓库，也不会在接口响应中返回。</div>`,
     async (a) => {
       let selected = a.mode
       if (!research && a.analyst === 'same' &&
@@ -1530,7 +1530,11 @@ Object.assign(actions, {
   help: () =>
     modal(
       '第一次使用答练' + (capabilities.version ? ' · v' + capabilities.version : ''),
-      `<p><b>1. 导入材料</b>：上传 PPTX、PDF、DOCX，或直接粘贴项目文字。创建后可选本地规则评委、本机 Codex 或兼容 API。</p><p><b>2. 语音陪练</b>：在设备检查页打开“本机语音转文字”（未安装可一键安装）。开始后直接开口汇报和回答，每说完一句会自动识别并显示文字；也可随时点“补充文字”。</p><p><b>3. 流程与中断</b>：汇报结束后点“结束汇报，进入问答”。如果摄像头画面意外中断，麦克风录音和语音问答会继续；结束答辩后可在复盘里校对文字并重答。</p><p><b>4. 手机练习</b>：点右上角手机图标查看二维码与 HTTPS 局域网启动方法。项目库按浏览器隔离，请在手机页面直接导入材料。手机和电脑都请保持浏览器有存储空间并佩戴耳机。</p>`,
+      `<p><b>1. 准备材料</b>　上传 PPTX、PDF、DOCX 或粘贴项目文字，按需选择本地规则或云端评委。</p>
+      <p><b>2. 站远也能练</b>　在设备检查页开启“本机语音转文字”“免按键演练”和“语音播报评委问题”，确认麦克风能收到你站在演讲位置时的声音。</p>
+      <p><b>3. 自然交接</b>　汇报收尾后，评委会接着提问。听完直接回答，停顿时继续说也可以。想明确交接可说“汇报完毕”或“回答完毕”。</p>
+      <p><b>4. 备用操作</b>　需要时打开“手动操作”补充文字、重说或提交。手机遥控也可进入问答和提交当前回答。</p>
+      <p><b>5. 复盘</b>　免按键演练完成后自动保存，在复盘里查看转写、判断依据与日志。随时可以手动提前结束。</p>`,
     ),
   nav: (which) => {
     if (!updating) go(which)

@@ -1,3 +1,4 @@
+import { checkPause, confirmedTurn, TurnGuard } from './turns.mjs'
 import {
   logStep, modelLabel, modelJournal, recentTurns, modelMaterial, judgeSources,
   assessTurn, validSource, retestContext, reconcileTurn,
@@ -54,8 +55,6 @@ const DEFAULT_VOICES = [
   { id: 'yunjian', label: '严肃专家（云健）' },
   { id: 'xiaoxiao', label: '清晰女声（晓晓）' },
 ]
-const WAVE_BARS = 28
-const WAVE_COLOR = '#2563EB'
 let active = null
 const inFlightSyncs = new Map()
 
@@ -125,6 +124,7 @@ export function preview({
     names: [],
     mode: 'video',
     tts: true,
+    autoAdvance: true,
     voice: 'yunyang',
     asr: !!capabilities.asr,
     vision: !!capabilities.vision,
@@ -175,6 +175,9 @@ export function preview({
     asrInstallText = '',
     visionInstallTimer = null,
     visionInstallText = ''
+  const guard = new TurnGuard()
+  let spokenMs = 0, freshText = false, lastAudioAt = 0, lastTranscriptSeq = 0
+  const handsFree = () => settings.autoAdvance && settings.asr && settings.mode !== 'text'
   let judgeFailures = 0
   let remoteToken = '',
     remotePollTimer = null,
@@ -182,9 +185,7 @@ export function preview({
     remotePending = false,
     remoteInfo = null
   const invalidTokens = new Set()
-  let neural = null,
-    tts = null,
-    ttsStatus = ''
+  let playback = null, audioUrl = '', tts = null
 
   const stage = $('theater')
   const set = (text) => {
@@ -196,71 +197,29 @@ export function preview({
     if (lastUrl) URL.revokeObjectURL(lastUrl)
     lastUrl = ''
   }
-  function setTtsState(text) {
-    ttsStatus = text
-    if ($('tts-state')) $('tts-state').textContent = text
-  }
   function stopTtsPlayback() {
     if (tts) {
-      cancelAnimationFrame(tts.raf)
       clearTimeout(tts.timer)
       tts.abort?.abort()
       tts = null
     }
     window.speechSynthesis?.cancel()
-    if (neural) {
-      for (const el of [neural.audio, neural.solo])
-        if (el) {
-          el.onended = el.onerror = null
-          el.pause()
-        }
-      if (neural.url) URL.revokeObjectURL(neural.url)
-      neural.url = ''
+    if (playback) {
+      playback.onended = playback.onerror = null
+      playback.pause()
     }
-    setTtsState('')
-  }
-  function drawWave(levels) {
-    const canvas = $('tts-wave')
-    if (!canvas) return
-    const g = canvas.getContext('2d')
-    const ratio = Math.min(2, window.devicePixelRatio || 1)
-    const w = (canvas.width = Math.max(120, Math.round(canvas.clientWidth * ratio) || 320))
-    const h = (canvas.height = Math.round(36 * ratio))
-    const gap = 3 * ratio
-    const radius = 2 * ratio
-    const bw = (w - gap * (WAVE_BARS - 1)) / WAVE_BARS
-    g.clearRect(0, 0, w, h)
-    g.fillStyle = WAVE_COLOR
-    for (let i = 0; i < WAVE_BARS; i++) {
-      let value = 0.1 + 0.34 * Math.abs(Math.sin(i * 0.62 + 0.5)) * (0.55 + 0.45 * Math.cos(i * 0.31))
-      if (levels?.length) {
-        const bin = 1 + Math.floor(Math.pow((i + 0.5) / WAVE_BARS, 3) * (levels.length - 2))
-        value = Math.min(1, Math.max(0.12, (levels[bin] / 255) * 1.25))
-      }
-      const bh = Math.max(3 * ratio, Math.round(value * h))
-      const x = i * (bw + gap)
-      const y = (h - bh) / 2
-      g.beginPath()
-      if (g.roundRect) g.roundRect(x, y, bw, bh, radius)
-      else g.rect(x, y, bw, bh)
-      g.fill()
-    }
+    if (audioUrl) URL.revokeObjectURL(audioUrl)
+    audioUrl = ''
   }
 
   function unlockPlayback() {
-    neural ??= {}
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext
-      if (Ctx) {
-        neural.ctx ??= new Ctx()
-        neural.ctx.resume().catch(() => {})
-      }
-    } catch {}
-    try {
-      const solo = (neural.solo ??= new Audio())
+      playback ??= new Audio()
       const url = URL.createObjectURL(wavBlob([new Float32Array(1600)], 16000))
-      solo.src = url
-      solo.play().then(() => solo.pause()).catch(() => {})
+      playback.src = url
+      playback.play().then(() => {
+        if (playback?.src === url) playback.pause()
+      }).catch(() => {})
       setTimeout(() => URL.revokeObjectURL(url), 3000)
     } catch {}
   }
@@ -302,6 +261,7 @@ export function preview({
   const info = () => `${esc(project.title)} / V${ver.number} · ${esc(deck.name)}`
 
   function leaving() {
+    guard.cancel()
     stopTtsPlayback()
     clearInterval(interval)
     clearTimeout(asrInstallTimer)
@@ -336,8 +296,7 @@ export function preview({
     mic = null
     tracksOff(stream)
     stream = null
-    neural?.ctx?.close().catch(() => {})
-    neural = null
+    playback = null
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
     stage.hidden = true
     set('')
@@ -353,6 +312,7 @@ export function preview({
     }
   }
   function onPageHide(e) {
+    guard.cancel()
     if (phase === 'preview') {
       if (!e.persisted) {
         mic?.close()
@@ -380,7 +340,6 @@ export function preview({
   function onVisibility() {
     if (document.visibilityState === 'visible') {
       mic?.resume()
-      neural?.ctx?.resume().catch(() => {})
       if (s && !s.confirmed) persist().catch(() => {})
     } else if (s && !s.confirmed) {
       readTyped()
@@ -396,7 +355,6 @@ export function preview({
     }
   }
   function refreshConnection() {
-    if ($('conn-flag')) $('conn-flag').textContent = navigator.onLine ? '本机保存' : '离线留存中'
     if (navigator.onLine && recorder && !ending) recorder.startSync()
   }
 
@@ -502,7 +460,11 @@ export function preview({
           ${
             settings.mode !== 'text'
               ? `<div class="asr-block">
-                  <label class="tick"><input type="checkbox" id="transcribe" ${settings.asr ? 'checked' : ''} ${!capabilities.asr ? 'disabled' : ''}><span>本机语音转文字<small>${capabilities.asr ? '每说完一句自动识别，文字实时显示在本页' : '本机识别组件尚未安装，安装后可离线识别语音'}</small></span></label>
+                  <label class="tick"><input type="checkbox" id="transcribe" ${settings.asr ? 'checked' : ''} ${!capabilities.asr ? 'disabled' : ''}><span>本机语音转文字<small>${capabilities.asr ? '转写在后台进行，结束后可逐句回听、校对' : '本机识别组件尚未安装，安装后可离线识别语音'}</small></span></label>
+                  <label class="tick auto-option" id="auto-option">
+                    <input type="checkbox" id="auto-advance" ${settings.autoAdvance && settings.asr ? 'checked' : ''} ${settings.asr ? '' : 'disabled'}>
+                    <span>免按键演练<small id="auto-required" ${settings.asr ? 'hidden' : ''}>开启本机语音转文字后可自动进入问答和下一题。</small><small id="auto-help" ${settings.asr ? '' : 'hidden'}>${connection ? '停顿后由评委模型判断是否说完，接着说会取消判断。可能增加模型请求。' : '本机结合收尾语、发言内容和停顿判断。'}可说“汇报完毕”或“回答完毕”。本场结束后自动保存并进入复盘。</small></span>
+                  </label>
                   ${
                     !capabilities.asr
                       ? `<div class="asr-install-box"><p>安装一次即可使用本地 Whisper 识别。模型与录音都在本机处理，不依赖外部语音识别服务。</p>${btn('install-asr', asrInstallText && asrInstallText.includes('安装') ? '正在安装…' : '安装本机语音识别（约 200 MB）', 'soft', '', `id="install-asr-btn" ${asrInstallText && asrInstallText.includes('正在') ? 'disabled' : ''}`)}<small id="asr-install-state" role="status">${esc(asrInstallText || '也可以关闭本机转写，直接在下方输入文字练习。')}</small></div>`
@@ -538,7 +500,8 @@ export function preview({
       if ($('consent-label'))
         $('consent-label').textContent =
           (settings.people > 1 ? '全体成员已知情并同意' : '我已知情并同意') +
-          (settings.mode === 'text' ? '保存本场练习记录' : '本场音视频采集与上述处理')
+          (settings.mode === 'text' ? '保存本场练习记录' : '本场音视频采集与上述处理') +
+          (handsFree() ? '，并在演练结束时自动保存复盘' : '')
     }
     consentLabel()
     $('people').onchange = (e) => {
@@ -564,8 +527,20 @@ export function preview({
     }
     $('transcribe')?.addEventListener('change', (e) => {
       settings.asr = e.target.checked
+      $('auto-advance').disabled = !settings.asr
+      $('auto-advance').checked = settings.asr && settings.autoAdvance
+      $('auto-required').hidden = settings.asr
+      $('auto-help').hidden = !settings.asr
+      consentGiven = $('consent').checked = false
+      consentLabel()
       readiness()
       drawPreviewBadge()
+    })
+    $('auto-advance')?.addEventListener('change', (e) => {
+      settings.autoAdvance = e.target.checked
+      consentGiven = $('consent').checked = false
+      consentLabel()
+      readiness()
     })
     $('screening')?.addEventListener('change', (e) => {
       settings.vision = e.target.checked
@@ -602,6 +577,7 @@ export function preview({
     settings.talk = Number(available('talk-limit') ?? settings.talk)
     settings.ask = Number(available('qa-limit') ?? settings.ask)
     if ($('transcribe')) settings.asr = $('transcribe').checked
+    if ($('auto-advance') && !$('auto-advance').disabled) settings.autoAdvance = $('auto-advance').checked
     if ($('screening')) settings.vision = $('screening').checked
     if ($('read-q')) settings.tts = $('read-q').checked
     if ($('judge-voice')) settings.voice = $('judge-voice').value
@@ -978,14 +954,19 @@ export function preview({
         '第 ' + (pg + 1) + ' / ' + deck.pages.length + ' 页 · ' + (deck.render === 'text' ? '文字版' : '原页预览')
       return
     }
+    guard.cancel()
     if (phase === 'talk') {
+      freshText = false
       readTyped()
       current.to = stamp()
     }
     pg = n
     markPage()
     if (phase === 'talk') newTalk()
-    if ($('material-area')) $('material-area').innerHTML = slide(deck, pg)
+    if (phase !== 'talk' && !s.zoom && ['answer', 'asking'].includes(phase)) {
+      s.zoom = true
+      drawLive()
+    } else if ($('material-area')) $('material-area').innerHTML = slide(deck, pg)
     if ($('pager-wrap')) {
       $('pager-wrap').innerHTML = controls()
       bindPages()
@@ -994,6 +975,7 @@ export function preview({
   }
 
   function problem(why) {
+    guard.cancel()
     if (ending || !s || phase === 'interrupted' || phase === 'preview') return
     stopTtsPlayback()
     request++
@@ -1011,55 +993,16 @@ export function preview({
   }
 
   function updateMicStatus() {
-    if (!s || settings.mode === 'text') return
-    const pill = $('mic-pill')
     const label = $('mic-state-text')
-    if (!label) return
+    if (!label || !['talk', 'answer'].includes(phase)) return
     const suspended = mic?.context?.state === 'suspended'
-    pill?.classList.toggle('suspended', suspended)
-    if (suspended) {
-      label.textContent = '音频引擎已暂停 · 点此恢复'
-      return
-    }
-    label.classList.remove('mic-warn')
-    label.style.color = ''
-    if (phase !== 'talk' && phase !== 'answer') return
-    const quietMs = stamp() - lastVoiceAt
-    const isWarn =
-      settings.mode !== 'text' &&
-      quietMs >= 3500 &&
-      (current?.to - current?.from || 0) >= 3500
-    label.classList.toggle('mic-warn', isWarn)
-    label.style.color = isWarn ? '#b42318' : ''
-    if (isWarn)
-      label.textContent = '3 秒未收到麦克风声音，请靠近麦克风、检查系统输入设备，或点下方直接输入文字。'
-    else if (quietMs < 700) label.textContent = '正在接收你的声音…'
-    else if (!settings.asr) label.textContent = '麦克风输入中（语音转写已关闭）'
-    else label.textContent = phase === 'answer' ? '正在聆听你的回答' : '正在聆听汇报内容'
-  }
-
-  function renderVoiceText() {
-    if (!s || !current) return
-    const text = current.text || segmentText(s, current.id)
-    const box = $('live-transcript-text')
-    if (box) {
-      box.textContent = text || '请开始说话，识别出的文字会实时出现在这里…'
-      box.classList.toggle('placeholder', !text)
-    }
-    const count = $('asr-count')
-    if (count) count.textContent = text ? `${text.replace(/\s/g, '').length} 字` : ''
-    const state = $('live-asr-state')
-    if (state) {
-      state.textContent =
-        asrQueued > asrFinished
-          ? '正在识别新语句…'
-          : failedJobs.length
-            ? '部分语句待提交时重试'
-            : settings.asr
-              ? '本机实时转写已开启'
-              : '手动记录模式'
-    }
-    updateMicStatus()
+    const hearing = stamp() - lastVoiceAt < 700
+    const failed = failedJobs.some(jobStillValid)
+    $('mic-pill').classList.toggle('suspended', suspended || failed)
+    $('mic-pill').classList.toggle('hearing', hearing && !suspended)
+    const message = suspended ? '麦克风暂停，点击恢复' : failed ? '语音未识别，请手动提交' :
+      hearing ? '正在听' : phase === 'talk' ? '请汇报' : '请回答'
+    if (label.textContent !== message) label.textContent = message
   }
 
   function remainingTime(now) {
@@ -1073,32 +1016,18 @@ export function preview({
     $('time-left').textContent = (left < 0 ? '+' : '') + mmss(Math.abs(left))
     $('time-left').classList.toggle('late', left < 0)
     if ($('elapsed')) $('elapsed').textContent = clock(now)
-    if ($('answer-elapsed'))
-      $('answer-elapsed').textContent =
-        phase === 'answer' && current?.answerAt != null
-          ? (settings.mode === 'text' ? '文字作答 ' : '本题作答 ') + clock(now - current.answerAt)
-          : ''
-    if (s.qaAt != null && left <= 0 && $('time-note'))
-      $('time-note').textContent = '问答时间已到，本题可继续答完'
     updateMicStatus()
+    if (handsFree()) checkHandoff(now).catch((err) => {
+      if (!ending && phase !== 'interrupted') problem(reason(err))
+    })
   }
 
   function voicePanelMarkup() {
     if (settings.mode === 'text')
-      return `<section class="voice-panel voice-text" aria-label="文字输入状态">
-        <div class="voice-head"><span class="mic-pill"><span class="mic-dot"></span><span>${phase === 'answer' ? '文字作答中' : '文字汇报中'}</span></span>
-        <div class="voice-meta"><span>翻页或提交时自动保存</span></div></div>
-      </section>`
-    return `<section class="voice-panel ${settings.asr ? '' : 'voice-off'}" id="voice-panel" aria-label="麦克风与实时转写">
-      <div class="voice-head">
-        <button type="button" class="mic-pill" id="mic-pill" data-op="resume-mic" title="音频异常暂停时点此恢复">
-          <span class="mic-dot"></span><span id="mic-state-text">正在聆听</span>
-        </button>
-        <div class="voice-meta"><span id="live-asr-state">${settings.asr ? '本机实时转写已开启' : '语音转写已关闭'}</span>${settings.asr ? '<small id="asr-count"></small>' : ''}</div>
-      </div>
-      <div class="level-bar live-meter"><span id="live-level"></span></div>
-      ${settings.asr ? `<div class="live-transcript" id="live-transcript"><small>实时转写</small><p id="live-transcript-text" aria-live="polite"></p></div>` : ''}
-    </section>`
+      return `<span class="voice-text">${phase === 'answer' ? '文字作答中' : '文字汇报中'}</span>`
+    return `<button type="button" id="mic-pill" class="floor-mic" data-op="resume-mic" aria-label="麦克风，点击恢复">
+      ${icon('mic')}<span id="mic-state-text"></span>
+    </button>`
   }
 
   function pushRemoteState(token) {
@@ -1185,7 +1114,6 @@ export function preview({
     const draft = $('manual-answer')?.value
     const talking = phase === 'talk'
     const broken = phase === 'interrupted'
-    const qa = s.qaAt != null
     const answering = phase === 'answer'
     const qVisible = phase === 'asking' || answering
     const asking = phase === 'asking'
@@ -1193,7 +1121,7 @@ export function preview({
     const title =
       {
         talk: '项目汇报',
-        preparing: '正在整理',
+        preparing: s.qaAt == null ? '汇报' : '问答',
         asking: '评委提问',
         answer: '回答问题',
         'ready-to-end': '问答结束',
@@ -1208,58 +1136,69 @@ export function preview({
     const liveVideoTracks = !!stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
     const video = !!stream && settings.mode === 'video' && !broken && !cameraLost && liveVideoTracks
     const canType = talking || answering
+    const typingButton = canType && settings.asr
+      ? btn('typing', s.showInput ? '收起文字' : '补充文字', 'soft', '', 'id="typing-toggle"') : ''
+    const controlsForAnswer = answering ? [
+      settings.asr ? btn('clear-answer', '重说本题', 'soft') : '',
+      btn('skip', '暂不回答', 'soft'),
+      btn('reply', icon('ok') + '回答完毕', handsFree() ? 'soft' : 'primary', '', 'id="reply"'),
+    ].join('') : ''
     const entry = canType
         ? `<div class="manual-area" ${s.showInput || !settings.asr || settings.mode === 'text' ? '' : 'hidden'} id="typing">
             <textarea id="manual-answer" maxlength="12000" rows="2" aria-label="本段发言文字" placeholder="${talking ? '输入当前页讲述内容，翻页时自动保存' : settings.asr ? '补充语音未识别的要点，提交时一并计入' : '输入本轮回答，提交后进入下一题'}"></textarea>
             <div class="manual-foot"><small id="typing-hint">${settings.people > 1 ? '多人同场时请先在下方选择发言人' : talking ? 'Ctrl/⌘ + Enter 保存本段' : 'Ctrl/⌘ + Enter 提交回答'}</small><span class="line"><small id="typing-state" role="status">翻页或提交时自动保存</small>${settings.people > 1 ? btn('add-speech', '记录这段发言', 'soft') : ''}</span></div>
           </div>`
         : ''
-    const badge = (text, cls = '') => `<span class="judge-tag ${cls}">${esc(text)}</span>`
+    const longQuestion = (current?.q || '').length
     const judge = qVisible
-      ? `<div class="judge-stage">
-          <div class="judge-head"><div class="line wrap">${badge('Q' + mainCount + (current.depth ? ' · 追问 ' + current.depth : ''))}${current.item?.tag ? badge(current.item.tag) : ''}${badge(asking ? '正在播报' : settings.mode === 'text' ? '文字作答' : '请作答', 'state')}</div>
-          ${ttsReady && voice ? `<select id="live-voice" aria-label="评委音色">${voices.map((v) => opt(v.id, v.label, settings.voice)).join('')}</select>` : ''}</div>
-          ${ttsReady && voice ? `<div class="waveform-box compact-wave"><div class="waveform-meta"><span>评委语音</span><span id="tts-state">${esc(ttsStatus)}</span></div><canvas id="tts-wave" aria-hidden="true"></canvas></div>` : ''}
-          <div class="question-copy"><small class="kicker">${label} · ${esc(current.by || '评委提问')} · 本机日志已开启</small><h1 id="question">${esc(current.q)}</h1><p>${settings.mode === 'text' ? '输入回答后点击“回答完毕”' : '说完后点击“回答完毕”'}；可翻页查看材料辅助作答。</p></div>
-          ${voicePanelMarkup()}
-          <div class="judge-foot"><div class="line wrap">${ttsReady && voice ? btn('reread', icon('sound') + '重播提问', 'soft', '', 'id="reread"') : ''}${asking ? btn('listen-answer', icon('mic') + '直接作答', 'primary', '', 'id="listen-answer"') : ''}${answering && settings.asr && settings.mode !== 'text' ? btn('typing', s.showInput ? '收起文字' : '补充文字', 'soft', '', 'id="typing-toggle"') : ''}${answering && settings.asr ? btn('clear-answer', '重说本题', 'soft subtle', '', 'id="clear-answer"') : ''}</div><small id="answer-elapsed"></small></div>
-        </div>`
-      : `<div class="judge-stage procedural-card"><div class="procedural">${loading ? '<div class="loading-ring"></div>' : ''}
-          <h2>${esc(phase === 'preparing' ? lastError || '正在处理' : lastError || title)}</h2>
+      ? `<section class="judge-stage question-stage">
+          <div class="question-copy" aria-live="polite">
+            <div class="floor-label"><span>${esc(label)}</span>
+              ${asking ? `<span class="floor-speaking">${icon('sound')}评委提问</span>` : voicePanelMarkup()}
+            </div>
+            <h1 id="question" class="${longQuestion > 110 ? 'extra-long' : longQuestion > 55 ? 'long' : ''}">${esc(current.q)}</h1>
+          </div>
+        </section>`
+      : loading ? '<div class="judge-stage between-turns" role="status" aria-label="请稍候"><span></span><span></span><span></span></div>'
+      : `<div class="judge-stage procedural-card"><div class="procedural">
+          <h2>${esc(lastError || title)}</h2>
           <p>${broken ? '已保存的片段不会丢失，确认结束后可在复盘中查看。' : phase === 'ready-to-end' ? '本场仍在计时，确认结束后开始生成复盘。' : phase === 'error' ? (retryKind === 'transcribe' ? '已识别出的文字都已保留。可重试未完成的片段；跳过只跳过本次失败音频，后续回答仍会继续语音识别。' : '暂时取不到评委的下一问。可以重试，或改用本地规则继续本场。') : '正在处理本段发言。'}</p>
           <div class="line wrap procedural-actions">${phase === 'error' ? btn('retry-live', '重试', 'primary') + (retryKind === 'transcribe' ? btn('skip-transcribe', '跳过本次继续', 'soft') : connection ? btn('local-live', '改用本地规则继续', 'soft') : '') : ''}${broken || phase === 'ready-to-end' ? btn('end-defense', '确认结束答辩', 'primary') : ''}</div>
         </div></div>`
 
-    set(`<div class="onair onair-light">
+    set(`<div class="onair onair-light ${talking ? 'presenting' : 'question-floor'}">
       <header class="live-top">
         <div class="line live-left wrap">
-          <span class="record-state ${broken ? 'stopped' : isRecording(s) ? 'recording' : ''}">${broken ? '已中断' : isRecording(s) ? (settings.mode === 'audio' ? '正在录音' : '正在录制') : '文字练习'}<span id="elapsed"></span></span>
-          <span class="live-meta">${info()}</span>
+          <span class="record-state ${broken ? 'stopped' : isRecording(s) ? 'recording' : ''}">${broken ? '已中断' : isRecording(s) ? (settings.mode === 'audio' ? '正在录音' : '正在录制') : '文字练习'}${talking ? '<span id="elapsed"></span>' : ''}</span>
+          ${talking ? `<span class="live-meta">${info()}</span>` : ''}
         </div>
-        <div class="live-clock"><span>${title}</span><strong id="time-left"></strong><small id="time-note">${qa ? '问答剩余时间' : '汇报剩余时间'}</small></div>
-        <div class="line live-right">${btn('remote-pair', icon('phone') + (remoteToken ? '遥控已开启' : '手机遥控'), 'soft')}${ib('mobile-link', '手机连接说明', 'phone')}${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
+        <div class="live-clock"><span>${title}</span><strong id="time-left"></strong>${talking ? '<small id="time-note">汇报剩余时间</small>' : ''}</div>
+        <div class="line live-right">${btn('remote-pair', icon('phone') + (remoteToken ? '遥控已开启' : '手机遥控'), 'soft')}${ib('fullscreen', '全屏切换', 'crop')}${btn('end-defense', '结束答辩', 'glass danger', '', 'id="end-defense"')}</div>
       </header>
       <div class="video-note" id="video-note" ${cameraLost ? '' : 'hidden'}>摄像头画面中断，麦克风与录音仍在继续，不影响语音问答。</div>
       <div class="scene ${talking ? 'scene-talk' : 'scene-qa'} ${!talking && s.zoom ? 'magnified' : ''}">
         ${talking ? '' : judge}
-        <div class="stage-material">
-          ${talking ? '' : `<div class="stage-head"><small>主讲材料 · 可翻页举证</small><span class="line">${btn('magnify', icon('crop') + (s.zoom ? '还原材料' : '放大材料'), 'soft')}</span></div>`}
-          <div id="material-area">${slide(deck, pg)}</div>
-          <div class="stage-foot">${video ? `<video id="self" muted autoplay playsinline ${s.hideSelf ? 'hidden' : ''}></video>` : ''}<div id="pager-wrap">${controls()}</div></div>
-          ${talking ? `<div class="talk-live-strip">${voicePanelMarkup()}</div>` : ''}
+        <div class="stage-material" ${talking || (s.zoom && qVisible) ? '' : 'hidden'}>
+          <div id="material-area">${talking || s.zoom ? slide(deck, pg) : ''}</div>
+          <div class="stage-foot">${video && (talking || s.zoom) ? `<video id="self" muted autoplay playsinline ${s.hideSelf ? 'hidden' : ''}></video>` : ''}<div id="pager-wrap">${controls()}</div></div>
         </div>
       </div>
       ${!talking ? `<div class="entry-wrap">${entry}</div>` : `<div class="entry-wrap talk-entry">${entry}</div>`}
-      ${talking || answering ? `<footer class="live-bottom">
+      ${talking || qVisible ? `<footer class="live-bottom">
         <div class="line wrap live-tools-left">
-          ${video ? btn('self', icon('eye') + (s.hideSelf ? '显示预览' : '隐藏预览'), 'soft', '', 'id="self-toggle"') : ''}
+          ${talking ? voicePanelMarkup() : btn('magnify', icon('files') + (s.zoom ? '收起材料' : '查看材料'), 'soft', '', `aria-pressed="${!!s.zoom}"`)}
+          ${qVisible && voice ? btn('reread', icon('sound') + '重播', 'soft', '', 'id="reread"') : ''}
+          ${video && (talking || s.zoom) ? btn('self', icon('eye') + (s.hideSelf ? '显示预览' : '隐藏预览'), 'soft', '', 'id="self-toggle"') : ''}
           ${options.length > 1 && canType ? `<label class="speaker-select"><span>发言人</span><select id="speaker" aria-label="发言人">${options.map((x, i) => opt(i, x, Math.max(0, options.indexOf(s.speakers.at(-1)?.who)))).join('')}</select></label>` : ''}
-          ${talking && settings.asr && settings.mode !== 'text' ? btn('typing', s.showInput ? '收起文字' : '补充文字', 'soft', '', 'id="typing-toggle"') : ''}
+          ${talking || !handsFree() ? typingButton : ''}
           ${talking ? btn('demo-mark', s.demos.at(-1) && !s.demos.at(-1).to ? '结束演示标记' : '标记演示开始', 'soft', '', 'id="demo-mark"') : ''}
         </div>
         <div class="line wrap live-actions">
-          ${talking ? btn(target?.mode === 'chapter' ? 'end-defense' : 'end-talk', target?.mode === 'chapter' ? '结束重讲' : icon('sound') + '结束汇报，进入问答', 'primary', '', 'id="end-talk"') : ''}
-          ${answering ? btn('skip', '暂不回答', 'soft') + btn('reply', icon('ok') + '回答完毕', 'primary', '', 'id="reply"') : ''}
+          ${talking ? btn(target?.mode === 'chapter' ? 'end-defense' : 'end-talk', target?.mode === 'chapter' ? '结束重讲' : '进入问答', handsFree() ? 'soft' : 'primary', '', 'id="end-talk"') : ''}
+          ${asking ? btn('listen-answer', icon('mic') + '直接作答', 'soft', '', 'id="listen-answer"') : ''}
+          ${answering && handsFree()
+            ? `<details class="floor-manual" id="manual-tools" ${s.showInput ? 'open' : ''}><summary>${icon('more')}手动操作</summary><div>${typingButton}${controlsForAnswer}</div></details>`
+            : controlsForAnswer}
         </div>
       </footer>` : ''}
     </div>`)
@@ -1270,22 +1209,24 @@ export function preview({
     }
     if ($('self')) $('self').srcObject = stream
     bindPages()
-    if ($('live-voice'))
-      $('live-voice').onchange = async (e) => {
-        settings.voice = e.target.value
-        const latest = await get('projects', project.id)
-        if (latest)
-          await put('projects', { ...latest, preferences: { ...latest.preferences, voice: settings.voice } })
-      }
-    if ($('tts-wave')) drawWave(null)
+    if ($('manual-tools')) {
+      const tools = $('manual-tools')
+      tools.ontoggle = () => { if (tools.open) guard.cancel() }
+      stage.querySelector('.onair').addEventListener('pointerdown', (e) => {
+        if (!tools.contains(e.target)) tools.open = false
+      })
+    }
     if ($('speaker'))
       $('speaker').onchange = (e) => {
+        guard.cancel()
+        freshText = false
         readTyped()
         s.speakers.push({ at: stamp(), who: options[+e.target.value] })
         persist().catch(problem)
       }
     if ($('manual-answer')) {
       $('manual-answer').oninput = (e) => {
+        guard.cancel()
         if ($('typing-state'))
           $('typing-state').textContent = e.target.value.trim() ? '有未保存输入' : '翻页或提交时自动保存'
       }
@@ -1297,30 +1238,21 @@ export function preview({
         }
       }
     }
-    refreshLiveFlag()
-    renderVoiceText()
+    updateMicStatus()
     timer()
     if (answering && settings.mode === 'text' && draft === undefined)
       $('manual-answer')?.focus({ preventScroll: true })
   }
 
-  function refreshLiveFlag() {
-    const count =
-      s?.segments?.reduce(
-        (total, part) =>
-          total + (part.asr?.length || part.transcript?.length || part.pieces?.length || (part.text ? 1 : 0)),
-        0,
-      ) || 0
-    if ($('conn-flag'))
-      $('conn-flag').textContent = `${navigator.onLine ? '本机保存' : '离线留存'} · 实时预转写 ${count} 条`
-  }
-
   function startCapture(seg) {
     if (!recorder || settings.mode === 'text') return
+    guard.cancel()
+    spokenMs = 0
+    freshText = false
     captureToken++
     captureTargetKind = seg?.kind || 'talk'
     captureTargetSegment = seg || current
-    lastVoiceAt = stamp()
+    lastVoiceAt = -99999
     recorder.beginAudio(captureToken)
   }
 
@@ -1335,10 +1267,8 @@ export function preview({
   }
 
   function onMicLevel(rms) {
-    const threshold = Math.max(0.008, (recorder?.vad?.noiseFloor || 0.005) * 2.0)
-    if (rms >= threshold) lastVoiceAt = stamp()
-    const bar = $('live-level')
-    if (bar) bar.style.width = Math.min(100, Math.round(rms * 650)) + '%'
+    lastAudioAt = stamp()
+    if (!settings.asr && rms >= 0.011) lastVoiceAt = lastAudioAt
   }
 
   function jobPartsFor(seg) {
@@ -1370,6 +1300,10 @@ export function preview({
       if (jobStillValid(job)) {
         const validParts = job.parts.filter((p) => (p.ref.asrGen || 0) === p.gen)
         const cues = alignTranscript(s, validParts, result.segments || [], job.segment.from)
+        if (job.segment.token === captureToken && job.seq === asrQueued) {
+          freshText = cues.some((c) => c.text.trim())
+          lastTranscriptSeq = job.seq
+        }
         s.cues.push(...cues)
         s.cues.sort((a, b) => a.at - b.at)
         for (const part of new Set(validParts.map((p) => p.ref))) {
@@ -1391,19 +1325,21 @@ export function preview({
     if (!settings.asr || settings.mode === 'text' || s.settings.mode === 'text') return
     const parts = jobPartsFor(seg)
     if (!parts.length) return
-    const job = { segment: seg, parts, refs: parts.map((p) => p.ref) }
-    asrQueued++
+    guard.cancel()
+    freshText = false
+    const job = { segment: seg, parts, seq: ++asrQueued }
     asrTail = asrTail
       .then(async () => {
-        const ok = await runAsrJob(job)
+        let ok = await runAsrJob(job)
+        if (!ok && handsFree() && jobStillValid(job) && !ending) ok = await runAsrJob(job)
         if (!ok && jobStillValid(job)) failedJobs.push(job)
       })
       .catch(() => {})
       .finally(() => {
         asrFinished++
-        renderVoiceText()
+        updateMicStatus()
       })
-    renderVoiceText()
+    updateMicStatus()
   }
 
   async function flushAsr(rounds = 2) {
@@ -1415,7 +1351,7 @@ export function preview({
         const ok = await runAsrJob(job)
         if (!ok && jobStillValid(job)) failedJobs.push(job)
       }
-      renderVoiceText()
+      updateMicStatus()
     }
     for (const part of s.segments) part.text = segmentText(s, part.id)
     return failedJobs.length === 0
@@ -1439,7 +1375,7 @@ export function preview({
       versionNumber: ver.number,
       deck: deck.id,
       created: Date.now(),
-      settings: structuredClone(settings),
+      settings: { ...structuredClone(settings), autoAdvance: handsFree() },
       target: target || null,
       first: first || null,
       weak,
@@ -1471,6 +1407,15 @@ export function preview({
     recorder = new Recorder(s, settings.mode === 'text' ? null : stream, mic, problem)
     recorder.onSegment = onAudioSegment
     recorder.onLevel = onMicLevel
+    recorder.onSpeech = (ms) => {
+      if (guard.pending) {
+        logStep(s, stamp(), '继续发言', { segment: current?.id, reason: '已取消上一段的接续判断' })
+        guard.cancel()
+      }
+      freshText = false
+      spokenMs += ms
+      lastVoiceAt = stamp()
+    }
     recorder.onVideoEnded = onLiveVideoEnded
     try {
       await put('sessions', s)
@@ -1529,41 +1474,155 @@ export function preview({
 
   function completeQA() {
     phase = 'ready-to-end'
+    if (handsFree() && !ending && !s.interrupted) {
+      if (!$('panel')?.open) return finishSession(true)
+      $('panel').addEventListener('close', () => {
+        if (phase === 'ready-to-end' && !ending && active?.shutdown === shutdown) finishSession(true)
+      }, { once: true })
+    }
     lastError = '本场问题已问完'
     drawLive()
   }
 
   const timedOut = () => s.qaAt != null && stamp() - s.qaAt >= settings.ask * 60000
 
-  async function decide() {
+  function judgeInput(state, local, sources, remainingSeconds) {
+    return {
+      material: modelMaterial(docs, pg), connection, contest: project.contest,
+      version: ver.number, focus: target?.goal || local?.item.tag,
+      context: recentTurns(state), journal: modelJournal(s), evidence: sources,
+      retest: retestContext(s, baseline),
+      next: { action: local?.parent ? 'follow' : local ? 'new' : 'finish', source: local?.item.id, q: local?.q },
+      remainingSeconds: Math.max(0, Math.ceil(remainingSeconds)),
+    }
+  }
+
+  function canAdvance() {
+    return handsFree() && ['talk', 'answer'].includes(phase) && !responding && !ending && !lock &&
+      active?.shutdown === shutdown && recorder?.active && !recorder.heardSpeech &&
+      mic?.context?.state === 'running' && stamp() - lastAudioAt < 1000 &&
+      freshText && lastTranscriptSeq === asrQueued && asrQueued === asrFinished &&
+      !failedJobs.some(jobStillValid) && !document.querySelector('dialog[open]') &&
+      !s.showInput && !$('manual-tools')?.open && !(s.demos.at(-1) && !s.demos.at(-1).to)
+  }
+
+  async function checkHandoff(now) {
+    if (guard.pending || guard.checked === lastTranscriptSeq || !canAdvance()) return
+    const talk = phase === 'talk'
+    const chapter = target?.mode === 'chapter'
+    const tail = (talk ? s.segments.slice(-6).map((c) => c.text).join(' ') : current.text).trim().slice(-600)
+    const input = {
+      phase, tail, quietMs: now - lastVoiceAt, spokenMs, elapsedMs: now - (talk ? 0 : current.answerAt),
+      lastPage: pg === deck.pages.length - 1, overdue: remainingTime(now) <= 0, chapter, cloud: !!connection,
+    }
+    const mode = checkPause(input)
+    if (mode === 'hold') return
+    const ticket = guard.begin(lastTranscriptSeq)
+    const token = captureToken
+    const part = current
+    const valid = () => guard.current(ticket) && canAdvance() && part === current &&
+      token === captureToken && lastTranscriptSeq === ticket.seq
+    let prepared = null
+    let source = mode === 'explicit' ? '收尾语' : '本机判断'
+    try {
+      if (mode === 'judge') {
+        // Plan against a copy. The microphone and transcript remain live until the
+        // model confirms the same words and the final audio flush is quiet.
+        const copy = { ...s, segments: [...s.segments] }
+        const pool = [...bank]
+        if (talk) {
+          copy.qaAt = now
+          const comparison = makeComparison(copy, pool, deck)
+          if (comparison) pool.unshift(comparison)
+        } else {
+          copy.segments[copy.segments.length - 1] = {
+            ...part, judgment: evaluateAnswer(part, s.segments.slice(0, -1)),
+          }
+        }
+        const plan = chapter ? null : proposeQuestion(pool, copy, now)
+        const sources = judgeSources(pool, plan, talk ? null : part)
+        const remaining = talk ? settings.ask * 60 : remainingTime(now) / 1000
+        const model = modelLabel(connection)
+        const deadline = connection.kind === 'codex' ? 30000 : 15000
+        const signal = timeoutSignal(talk || remaining <= 0 ? deadline : Math.min(deadline, remaining * 1000), ticket.controller.signal)
+        try {
+          await recorder.ensureServer(signal)
+          if (!valid()) return
+          const result = await studio(s, 'handoff', {
+            ...judgeInput(copy, plan, sources, remaining),
+            turn: { phase: chapter ? 'chapter' : phase, tail, page: pg + 1, pages: deck.pages.length,
+              quietMs: Math.round(input.quietMs), elapsedMs: Math.round(input.elapsedMs), overdue: input.overdue },
+          }, null, signal)
+          if (!valid()) return
+          if (result?.handoff?.status === 'wait') judgeFailures = 0
+          if (!confirmedTurn(result, tail)) {
+            logStep(s, stamp(), '继续聆听', { segment: part.id, model, ms: stamp() - now,
+              reason: result?.handoff?.status === 'wait' ? '发言尚未结束' : '未取得可核对的收尾原话' })
+            guard.finish(ticket)
+            await persist().catch(problem)
+            return
+          }
+          source = model
+          judgeFailures = 0
+          prepared = { result, started: now, sources }
+        } catch {
+          if (!valid()) return
+          if (++judgeFailures >= 2) connection = null
+          logStep(s, stamp(), '接续判断回退', { segment: part.id, model, ms: stamp() - now,
+            reason: '评委暂时不可用，改用本机收尾判断。' })
+          // Re-evaluate after the longer local pause, without another cloud call.
+          const fallback = () => checkPause({ ...input, quietMs: stamp() - lastVoiceAt, cloud: false })
+          while (valid() && fallback() === 'hold' && stamp() - lastVoiceAt < 5800)
+            await new Promise((resolve) => setTimeout(resolve, 150))
+          if (!valid()) return
+          if (fallback() === 'hold') {
+            guard.finish(ticket)
+            await persist().catch(problem)
+            return
+          }
+          prepared = { localOnly: true }
+        }
+      }
+      if (!valid()) return
+      const stopped = await recorder.endAudio(valid)
+      if (stopped === null) return
+      guard.finish(ticket)
+      logStep(s, stamp(), talk ? '自动结束汇报' : '自动提交回答', {
+        segment: part.id, model: source, quote: prepared?.result?.handoff?.quote || tail.slice(-40),
+        ms: stamp() - now, reason: talk ? (chapter ? '章节重讲完成' : '发言已收束，进入问答') : '本轮发言已结束',
+      })
+      if (chapter) return finishSession(true)
+      await endTurn(false, prepared || { explicit: true })
+    } finally {
+      guard.finish(ticket, false)
+    }
+  }
+
+  async function decide(prepared = null) {
     const id = ++request
     if (ending || phase === 'interrupted') return
     const last = s.segments.filter((c) => c.kind === 'qa').at(-1)
     const local = proposeQuestion(bank, s, stamp())
     let next = local
     const canProbe = last && !last.skipped && last.text && last.depth < 2 && last.judgment?.status === 'resolved'
-    if (!timedOut() && connection && (local || canProbe)) {
+    if (!timedOut() && connection && !prepared?.localOnly && (local || canProbe || prepared?.result)) {
       const model = modelLabel(connection)
-      const started = stamp()
+      const started = prepared?.started ?? stamp()
       const proposed = local?.parent ? 'follow' : local ? 'new' : 'finish'
-      const sources = judgeSources(bank, local, last)
+      const sources = prepared?.sources || judgeSources(bank, local, last)
       transition(last ? '评委正在核对上一轮证据' : '评委正在核对汇报与材料')
-      logStep(s, started, '请求评委', { model, segment: last?.id, proposed, source: local?.item.id, question: local?.q })
-      await persist().catch(problem)
       try {
-        const deadline = Math.min(connection.kind === 'codex' ? 30000 : 15000, remainingTime(stamp()))
-        const signal = timeoutSignal(Math.max(1, deadline))
-        await recorder.ensureServer(signal)
-        if (id !== request || ending || phase === 'interrupted') return
-        const result = await studio(s, 'judge', {
-          material: modelMaterial(docs, pg), connection, contest: project.contest,
-          version: ver.number, focus: target?.goal || local?.item.tag,
-          context: recentTurns(s), journal: modelJournal(s), evidence: sources,
-          retest: retestContext(s, baseline),
-          next: { action: proposed, source: local?.item.id, q: local?.q },
-          remainingSeconds: Math.ceil(remainingTime(stamp()) / 1000),
-        }, null, signal)
-        if (id !== request || ending) return
+        let result = prepared?.result
+        if (!result) {
+          logStep(s, started, '请求评委', { model, segment: last?.id, proposed, source: local?.item.id, question: local?.q })
+          await persist().catch(problem)
+          const deadline = Math.min(connection.kind === 'codex' ? 30000 : 15000, remainingTime(stamp()))
+          const signal = timeoutSignal(Math.max(1, deadline))
+          await recorder.ensureServer(signal)
+          if (id !== request || ending || phase === 'interrupted') return
+          result = await studio(s, 'judge', judgeInput(s, local, sources, remainingTime(stamp()) / 1000), null, signal)
+          if (id !== request || ending) return
+        }
         if (!['new', 'follow', 'finish'].includes(result?.action)) throw Error('无效评委响应')
         judgeFailures = 0
         const assessment = assessTurn(result, last)
@@ -1579,6 +1638,8 @@ export function preview({
         }
         const anchored = validSource(result, sources, last)
         if (anchored) next = acceptJudge(result, next, bank, s)
+        if (prepared?.result && result.action === 'finish' && last && assessment && !next?.parent)
+          next = null
         logStep(s, stamp(), next?.generated ? '采用云端问题' : next ? '保留本地问题' : '结束出题', {
           model, segment: last?.id, proposed: result.action, chosen: next ? (next.parent ? 'follow' : 'new') : 'finish',
           source: next?.item.id, anchor: anchored ? result.anchor : '', ms: stamp() - started,
@@ -1592,7 +1653,7 @@ export function preview({
         const reason = err?.name === 'TimeoutError' ? '评委响应超时' : '模型调用失败或返回格式无效'
         logStep(s, stamp(), '本地接管', { model, segment: last?.id, chosen: proposed, ms: stamp() - started, reason })
         if (judgeFailures >= 2) connection = null
-        toast(reason + (connection ? '，本轮使用本地规则。' : '，本场后续改用本地规则。'))
+        if (!handsFree()) toast(reason + (connection ? '，本轮使用本地规则。' : '，本场后续改用本地规则。'))
         next = local
       }
     }
@@ -1600,7 +1661,7 @@ export function preview({
     if (!next || timedOut()) {
       logStep(s, stamp(), '问答结束', { reason: timedOut() ? '问答时间已到' : '当前没有待问问题' })
       await persist().catch(problem)
-      if (id === request && !ending) completeQA()
+      if (id === request && !ending) await completeQA()
       return
     }
     await pose(next)
@@ -1609,6 +1670,7 @@ export function preview({
   async function pose(next) {
     lastError = ''
     s.zoom = false
+    s.showInput = settings.mode === 'text' || !settings.asr
     const parent = next.parent ? current : null
     const id = uid()
     current = {
@@ -1649,123 +1711,33 @@ export function preview({
     drawLive()
   }
 
-  function envelope(bins, started) {
-    const t = performance.now() - started
-    for (let i = 0; i < bins.length; i++)
-      bins[i] = 60 + 170 * Math.abs(Math.sin(t / 140 + i * 0.8)) * (0.6 + 0.4 * Math.sin(t / 650 + 1))
-    return bins
-  }
-
-  async function playNeural(blob, ticket, live) {
-    neural ??= {}
-    let analyser = null
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext
-      if (Ctx) {
-        neural.ctx ??= new Ctx()
-        await Promise.race([neural.ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 900))])
-        if (!live()) return
-        if (neural.ctx.state === 'running') {
-          neural.audio ??= new Audio()
-          if (!neural.analyser) {
-            neural.analyser = neural.ctx.createAnalyser()
-            neural.analyser.fftSize = 64
-            neural.analyser.smoothingTimeConstant = 0.78
-            neural.ctx.createMediaElementSource(neural.audio).connect(neural.analyser)
-            neural.analyser.connect(neural.ctx.destination)
-          }
-          analyser = neural.analyser
-        }
-      }
-    } catch {}
-    const audio = analyser ? neural.audio : (neural.solo ??= new Audio())
-    if (neural.url) URL.revokeObjectURL(neural.url)
-    neural.url = URL.createObjectURL(blob)
-    setTtsState('评委语音播报中')
-    const bins = new Uint8Array(analyser ? analyser.frequencyBinCount : 32)
-    const started = performance.now()
-    audio.onended = audio.onerror = () => {
-      if (live()) readyAnswer()
-    }
-    audio.src = neural.url
-    try {
-      await audio.play()
-    } catch (err) {
-      audio.onended = audio.onerror = null
-      throw err
-    }
+  async function playNeural(blob, live) {
+    const audio = (playback ??= new Audio())
+    audioUrl = URL.createObjectURL(blob)
+    audio.src = audioUrl
+    audio.onended = () => { if (live()) readyAnswer() }
+    await audio.play()
     if (!live()) return
-    const loop = () => {
-      if (!live() || !tts) return
-      if (analyser) analyser.getByteFrequencyData(bins)
-      else envelope(bins, started)
-      drawWave(bins)
-      tts.raf = requestAnimationFrame(loop)
+    audio.onerror = () => {
+      if (!live()) return
+      stopTtsPlayback()
+      speakLocal(live)
     }
-    loop()
-    tts.timer = setTimeout(
-      () => live() && readyAnswer(),
-      Math.min(90000, Math.max(20000, String(current.q || '').length * 420)),
-    )
+    tts.timer = setTimeout(() => live() && readyAnswer(),
+      Math.min(90000, Math.max(20000, current.q.length * 420)))
   }
 
-  function speakLocal(ticket, live) {
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-      setTtsState('无可用语音播报，可直接作答')
-      tts = { raf: 0, timer: setTimeout(() => live() && readyAnswer(), 3500) }
-      return
-    }
-    setTtsState('浏览器语音播报中')
-    tts = { raf: 0, timer: 0 }
-    const u = new SpeechSynthesisUtterance(current.q)
-    u.lang = 'zh-CN'
-    u.rate = 1
-    let finished = false
-    let heardStart = false
-    const finish = () => {
-      if (finished || !live()) return
-      finished = true
-      clearTimeout(tts?.timer)
-      cancelAnimationFrame(tts?.raf)
-      window.speechSynthesis.cancel()
-      readyAnswer()
-    }
-    u.onstart = () => {
-      heardStart = true
-    }
-    u.onend = finish
-    u.onerror = finish
-    window.speechSynthesis.speak(u)
-    const bins = new Uint8Array(32)
-    const started = performance.now()
-    const loop = () => {
-      if (!live() || !tts) return
-      drawWave(envelope(bins, started))
-      tts.raf = requestAnimationFrame(loop)
-    }
-    loop()
-    setTimeout(() => {
-      if (!heardStart && live() && !window.speechSynthesis.speaking) finish()
-    }, 1500)
-    tts.timer = setTimeout(finish, Math.min(60000, Math.max(12000, current.q.length * 450)))
-  }
-
-  const prefetchedTts = new Set()
-  function prefetchTts(text) {
-    const value = String(text || '').trim()
-    if (!settings.tts || !capabilities.tts || !value) return
-    const key = `${settings.voice || 'yunyang'}\0${value.slice(0, 600)}`
-    if (prefetchedTts.has(key)) return
-    prefetchedTts.add(key)
-    fetch('/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: value.slice(0, 600), voice: settings.voice || 'yunyang', rate: '-4%' }),
-    }).catch(() => {})
+  function speakLocal(live) {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return readyAnswer()
+    const utterance = new SpeechSynthesisUtterance(current.q)
+    utterance.lang = 'zh-CN'
+    const finish = () => { if (live()) readyAnswer() }
+    utterance.onend = utterance.onerror = finish
+    tts = { timer: setTimeout(finish, Math.min(60000, Math.max(12000, current.q.length * 450))) }
+    try { window.speechSynthesis.speak(utterance) } catch { finish() }
   }
 
   async function speak() {
-    prefetchTts(first?.q)
     const ticket = ++voiceTicket
     stopTtsPlayback()
     if (ending) return
@@ -1775,30 +1747,29 @@ export function preview({
     const text = String(current.q || '').trim()
     const live = () => ticket === voiceTicket && !ending && phase === 'asking'
     if (ttsReady && text) {
-      tts = { abort: new AbortController(), raf: 0, timer: 0 }
-      setTtsState('正在合成语音…')
+      tts = { abort: new AbortController(), timer: 0 }
       try {
         const resp = await fetch('/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: text.slice(0, 600), voice: settings.voice || 'yunyang', rate: '-4%' }),
-          signal: tts.abort.signal,
+          signal: timeoutSignal(7000, tts.abort.signal),
         })
         if (!resp.ok) throw Error('tts ' + resp.status)
         const blob = await resp.blob()
         if (!live()) return
-        await playNeural(blob, ticket, live)
+        await playNeural(blob, live)
         return
       } catch {
         if (!live()) return
         stopTtsPlayback()
-        setTtsState('在线合成不可用，切换浏览器语音')
+        logStep(s, stamp(), '改用本机播报', { segment: current.id, reason: '在线语音不可用' })
       }
     }
-    if (live()) speakLocal(ticket, live)
+    if (live()) speakLocal(live)
   }
 
-  async function advanceAfterTurn(talk, skip, parts, id) {
+  async function advanceAfterTurn(talk, skip, parts, id, prepared) {
     if (id !== request || ending) return
     const segment = parts.at(-1) || current
     for (const part of parts) if (part) part.text = segmentText(s, part.id)
@@ -1822,15 +1793,15 @@ export function preview({
       }
     }
     if (talk) logStep(s, s.qaAt, '进入问答', { segment: segment?.id, reason: '汇报已结束' })
-    else logStep(s, segment.to, skip ? '跳过问题' : '提交回答', {
+    else logStep(s, prepared ? stamp() : segment.to, skip ? '跳过问题' : '提交回答', {
       segment: segment.id, status: segment.judgment.status, reason: segment.judgment.reason,
       action: segment.judgment.action, model: '本地规则',
     })
     await persist()
-    await decide()
+    await decide(prepared)
   }
 
-  async function finishStoppedTurn(talk, skip, parts, id) {
+  async function finishStoppedTurn(talk, skip, parts, id, prepared) {
     try {
       const clean = await flushAsr(2)
       if (id !== request || ending) return
@@ -1842,7 +1813,7 @@ export function preview({
             if (id !== request || ending) return
             if (await flushAsr(3)) {
               for (const p of parts) if (p) p.text = segmentText(s, p.id)
-              await advanceAfterTurn(talk, skip, parts, id)
+              await advanceAfterTurn(talk, skip, parts, id, prepared)
             } else {
               needRetry(
                 Error(lastAsrError || '本机语音识别暂时未完成'),
@@ -1859,28 +1830,29 @@ export function preview({
           s.asrIncomplete = true
           failedJobs = []
           s.showInput = true
-          await advanceAfterTurn(talk, skip, parts, id)
+          await advanceAfterTurn(talk, skip, parts, id, prepared)
         }
         needRetry(Error(lastAsrError || '本机语音识别暂时未完成'), retryAgain, 'transcribe', skipBatch)
         return
       }
-      await advanceAfterTurn(talk, skip, parts, id)
+      await advanceAfterTurn(talk, skip, parts, id, prepared)
     } finally {
       responding = false
     }
   }
 
-  async function endTurn(skip = false) {
+  async function endTurn(skip = false, prepared = null) {
     if (responding || ending || !['talk', 'answer'].includes(phase)) return
     const talk = phase === 'talk'
     const typed = ($('manual-answer')?.value || '').trim()
-    if (!talk && !skip && !typed && !current.text && (!settings.asr || settings.mode === 'text')) {
+    if (!talk && !skip && !typed && !current.text && settings.mode === 'text') {
       $('manual-answer')?.focus()
       return toast('请说出回答后提交、输入文字，或点击“暂不回答”。')
     }
+    guard.cancel()
     responding = true
     const id = ++request
-    const end = stamp()
+    const end = prepared ? Math.min(stamp(), Math.max(current.to, lastVoiceAt + 150)) : stamp()
     readTyped()
     if (current) {
       current.to = end
@@ -1895,14 +1867,14 @@ export function preview({
     transition(talk ? '正在整理你的汇报' : skip ? '正在整理并进入下一题' : '正在完成本段语音识别')
     try {
       await captureStop
-      await finishStoppedTurn(talk, skip, parts, id)
+      await finishStoppedTurn(talk, skip, parts, id, prepared)
     } catch (err) {
       responding = false
       if (id === request)
-        needRetry(err, () => finishStoppedTurn(talk, skip, parts, id), 'transcribe', async () => {
+        needRetry(err, () => finishStoppedTurn(talk, skip, parts, id, prepared), 'transcribe', async () => {
           s.asrIncomplete = true
           failedJobs = []
-          await advanceAfterTurn(talk, skip, parts, id)
+          await advanceAfterTurn(talk, skip, parts, id, prepared)
         })
     }
   }
@@ -1915,73 +1887,79 @@ export function preview({
 
   async function endDefense() {
     if (ending || !s || s.confirmed || $('panel')?.open) return
+    guard.cancel()
     voiceTicket++
     stopTtsPlayback()
     const was = phase
-    modal(
+    const dialog = modal(
       '确认结束本场？',
       `<p>${was === 'interrupted' ? '录制已经中断，缺失区间不参与评价。' : settings.mode === 'text' ? '确认后保存本场文字、页码与时间，当前未提交的输入也会一并保存。' : '确认后停止采集并保存本场。尚未提交的实时转写也会一并整理入库。'}</p><p>${analyst ? '分析师会在结束后读取本场转写和材料。' : settings.mode === 'text' ? '结束后生成文字复盘，可逐段查看、校对并重练。' : '结束后生成本地复盘，可逐段回听与校对。'}</p>`,
-      async () => {
-        if (ending) return
-        ending = true
-        stopRemote()
-        closeModal()
-        voiceTicket++
-        request++
-        clearInterval(interval)
-        stopTtsPlayback()
-        const end = phase === 'interrupted' ? s.duration : stamp()
-        logStep(s, end, '确认结束', { segment: current?.id })
-        const parts = s.qaAt == null ? s.segments.filter((x) => x.kind === 'talk') : [current].filter(Boolean)
-        if (['talk', 'answer', 'asking'].includes(phase) && current) {
-          readTyped()
-          current.to = end
-        }
-        if (s.qaAt == null) s.talkEnd ??= end
-        if (s.demos.at(-1)?.to == null && s.demos.length) s.demos.at(-1).to = end
-        s.duration = end
-        const captureStop = recorder?.active ? recorder.endAudio() : Promise.resolve()
-        showSaving(
-          settings.mode === 'text' ? '正在保存文字练习' : '正在保存本场记录',
-          settings.mode === 'text' ? '正在整理文字、页码与时间，请保留本页。' : '正在停止音视频采集并整理最后的转写，请保留本页。',
-        )
-        try {
-          await captureStop
-          await recorder.stop()
-          showSaving(
-            settings.mode === 'text' ? '文字记录已保存' : '录制已停止',
-            settings.mode === 'text' ? '正在生成本场复盘…' : '正在完成最后几句本机语音识别…',
-          )
-          const clean = await flushAsr(1).catch(() => false)
-          if (!clean) s.asrIncomplete = true
-          for (const part of s.segments) part.text = segmentText(s, part.id)
-          if (current?.kind === 'qa' && !current.judgment) {
-            current.unanswered = !current.text && !current.skipped
-            current.judgment = evaluateAnswer(
-              current,
-              s.segments.filter((x) => x !== current),
-            )
-          }
-          if (current?.kind === 'qa' && !s.journal.some((e) => ['提交回答', '跳过问题'].includes(e.event) && e.segment === current.id))
-            logStep(s, end, current.unanswered ? '结束时未回答' : '结束时保存回答', { segment: current.id, status: current.judgment?.status, reason: current.judgment?.reason })
-          if (s.interrupted || (isRecording(s) && !s.count)) s.partial = true
-          s.confirmed = true
-          s.endedAt = Date.now()
-          await persist()
-          syncTake(s, capabilities.profile?.limits?.sync_concurrency || 3)
-          shutdown()
-          await finished(s, analyst)
-        } catch {
-          s.partial = true
-          s.confirmed = true
-          await persist().catch(() => {})
-          shutdown()
-          await finished(s, null)
-          toast('本场有缺失，请在记录中检查。')
-        }
-      },
+      () => finishSession(false),
       '结束并复盘',
     )
+    if (was === 'asking') dialog.addEventListener('close', () => {
+      if (!ending && phase === 'asking' && active?.shutdown === shutdown) speak()
+    }, { once: true })
+  }
+
+  async function finishSession(automatic) {
+    if (ending) return
+    guard.cancel()
+    ending = true
+    stopRemote()
+    closeModal()
+    voiceTicket++
+    request++
+    clearInterval(interval)
+    stopTtsPlayback()
+    const end = phase === 'interrupted' ? s.duration : stamp()
+    logStep(s, end, automatic ? '自动结束并复盘' : '确认结束', { segment: current?.id })
+    if (['talk', 'answer', 'asking'].includes(phase) && current) {
+      readTyped()
+      current.to = end
+    }
+    if (s.qaAt == null) s.talkEnd ??= end
+    if (s.demos.at(-1)?.to == null && s.demos.length) s.demos.at(-1).to = end
+    s.duration = end
+    const captureStop = recorder?.active ? recorder.endAudio() : Promise.resolve()
+    showSaving(
+      settings.mode === 'text' ? '正在保存文字练习' : '正在保存本场记录',
+      settings.mode === 'text' ? '正在整理文字、页码与时间，请保留本页。' : '正在停止音视频采集并整理最后的转写，请保留本页。',
+    )
+    try {
+      await captureStop
+      await recorder.stop()
+      showSaving(
+        settings.mode === 'text' ? '文字记录已保存' : '录制已停止',
+        settings.mode === 'text' ? '正在生成本场复盘…' : '正在完成最后几句本机语音识别…',
+      )
+      const clean = await flushAsr(1).catch(() => false)
+      if (!clean) s.asrIncomplete = true
+      for (const part of s.segments) part.text = segmentText(s, part.id)
+      if (current?.kind === 'qa' && !current.judgment) {
+        current.unanswered = !current.text && !current.skipped
+        current.judgment = evaluateAnswer(
+          current,
+          s.segments.filter((x) => x !== current),
+        )
+      }
+      if (current?.kind === 'qa' && !s.journal.some((e) => ['提交回答', '跳过问题'].includes(e.event) && e.segment === current.id))
+        logStep(s, end, current.unanswered ? '结束时未回答' : '结束时保存回答', { segment: current.id, status: current.judgment?.status, reason: current.judgment?.reason })
+      if (s.interrupted || (isRecording(s) && !s.count)) s.partial = true
+      s.confirmed = true
+      s.endedAt = Date.now()
+      await persist()
+      syncTake(s, capabilities.profile?.limits?.sync_concurrency || 3)
+      shutdown()
+      await finished(s, analyst)
+    } catch {
+      s.partial = true
+      s.confirmed = true
+      await persist().catch(() => {})
+      shutdown()
+      await finished(s, null)
+      toast('本场有缺失，请在记录中检查。')
+    }
   }
 
   Object.assign(actions, {
@@ -2015,6 +1993,7 @@ export function preview({
     'install-vision': installVision,
     'remote-pair': async () => {
       if (remotePending || ending) return
+      guard.cancel()
       if (!remoteInfo) {
         remotePending = true
         try {
@@ -2070,23 +2049,26 @@ export function preview({
     },
     'clear-answer': async () => {
       if (phase !== 'answer' || !current) return
+      guard.cancel()
       const oldToken = captureToken
       invalidTokens.add(oldToken)
       current.asrGen = (current.asrGen || 0) + 1
+      s.cues = s.cues.filter((c) => c.segment !== current.id || c.source !== 'asr')
       current.text = segmentText(s, current.id)
       current.emptyAttempts = 0
       failedJobs = failedJobs.filter((j) => jobStillValid(j))
       await recorder?.endAudio()
       startCapture(current)
       drawLive()
-      toast('已清空本题语音识别，请重新作答。')
+      await persist().catch(problem)
     },
     magnify: () => {
       s.zoom = !s.zoom
-      document.querySelector('.scene-qa')?.classList.toggle('magnified', s.zoom)
+      drawLive()
     },
     reread: async () => {
       if (!voice || !['asking', 'answer'].includes(phase)) return
+      guard.cancel()
       s.replays.push(stamp())
       if (phase === 'answer' && recorder?.active) {
         readTyped()
@@ -2097,7 +2079,7 @@ export function preview({
     'add-speech': () => {
       readTyped()
       persist().catch(problem)
-      renderVoiceText()
+      updateMicStatus()
       toast('已记录当前成员的发言。')
     },
     self: () => {
@@ -2106,12 +2088,16 @@ export function preview({
       if ($('self-toggle')) $('self-toggle').innerHTML = icon('eye') + (s.hideSelf ? '显示预览' : '隐藏预览')
     },
     typing: () => {
+      guard.cancel()
       s.showInput = !s.showInput
       if ($('typing')) $('typing').hidden = !s.showInput
       if ($('typing-toggle')) $('typing-toggle').textContent = s.showInput ? '收起文字' : '补充文字'
+      if ($('manual-tools')) $('manual-tools').open = false
       if (s.showInput) $('manual-answer')?.focus()
     },
     'demo-mark': () => {
+      guard.cancel()
+      freshText = false
       const prev = s.demos.at(-1)
       if (prev && !prev.to) {
         prev.to = stamp()
